@@ -49,8 +49,24 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -e .
 python scripts/init_sqlite.py
+funding-sim-lab list-connectors
+funding-sim-lab seed-market-data --hours 24
+funding-sim-lab backfill-funding --exchange mock --symbols BTCUSDT --symbols ETHUSDT --limit 20
+funding-sim-lab count-market-data
+funding-sim-lab show-market-data --limit 5
 funding-sim-lab demo
 ```
+
+## 架构
+
+本仓库把数据接入拆成四层，可插拔多交易所：
+
+1. **Connector Layer** — `ingestion/base.py` 定义 `ExchangeConnector` 抽象接口；`ingestion/connectors/` 下提供 `mock`、`demo` 两个可运行连接器，以及 `binance`、`okx`、`bybit`、`bitget`、`gate`、`hyperliquid` 六个 stub。所有 connector 通过 `ingestion/registry.py` 注册与查找。
+2. **Normalization Layer** — `normalization/market.py` 把任意 connector 返回的 `RawFundingEvent` 归一化成 canonical `MarketSnapshot`（含 `canonical_symbol`/`venue_symbol`/`contract_type` 等）；symbol 映射集中在 `normalization/symbols.py`。
+3. **Storage Layer** — SQLite 表：`raw_funding_events`（保留原始 payload 与 `(exchange, venue_symbol, ts)` 唯一约束）、`exchange_instruments`（合约元数据）、`market_snapshots`（归一化训练输入，唯一键 `(ts, exchange, venue_symbol)`）、`ingestion_runs`（每次采集任务的元数据）。
+4. **Training Input Layer** — `pipelines/rollout.py` 只依赖 canonical 字段，按 `canonical_symbol` 聚合多交易所 snapshot 并枚举跨所 pair；上层完全不感知交易所私有字段。
+
+> 当前仓库不接真实交易所 API。`mock` / `demo` connector 完全可运行，其他六个都是 stub：注册、可被列出，但调用 `fetch_funding_history` 会返回 `status=stub`，便于后续逐个替换为真实 HTTP 实现。
 
 ## 下一步建议
 

@@ -1,8 +1,19 @@
 import json
+from typing import Optional
 
 import typer
 
+from funding_sim_lab.ingestion import backfill_funding as _backfill_funding
+from funding_sim_lab.ingestion import list_connectors as _list_connectors
+from funding_sim_lab.ingestion import seed_mock_market_data
 from funding_sim_lab.pipelines.rollout import run_demo_rollout
+from funding_sim_lab.settings import load_settings
+from funding_sim_lab.storage.repository import (
+    count_market_snapshots,
+    count_raw_funding_events,
+    fetch_instruments,
+    fetch_market_snapshots,
+)
 
 
 app = typer.Typer(help="Funding simulation lab CLI")
@@ -18,6 +29,79 @@ def main() -> None:
 def demo() -> None:
     """Run a tiny demo rollout."""
     result = run_demo_rollout()
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("list-connectors")
+def list_connectors_cmd() -> None:
+    """Show all registered exchange connectors and their stub status."""
+    typer.echo(json.dumps(_list_connectors(), ensure_ascii=False, indent=2))
+
+
+@app.command("list-instruments")
+def list_instruments_cmd(
+    exchange: Optional[str] = typer.Option(None, "--exchange"),
+    limit: int = typer.Option(50, "--limit"),
+) -> None:
+    """List known instruments, optionally filtered by exchange."""
+    db_url = load_settings().app.db_url
+    rows = fetch_instruments(db_url, exchange=exchange, limit=limit)
+    typer.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+
+
+@app.command("seed-market-data")
+def seed_market_data(
+    hours: int = typer.Option(24, "--hours"),
+) -> None:
+    """Seed DB via built-in mock + demo connectors."""
+    db_url = load_settings().app.db_url
+    inserted = seed_mock_market_data(db_url=db_url, hours=hours)
+    typer.echo(json.dumps({"inserted": inserted, "hours": hours, "db_url": db_url}, indent=2))
+
+
+@app.command("show-market-data")
+def show_market_data(
+    limit: int = typer.Option(10, "--limit"),
+) -> None:
+    """Print the first N canonical market snapshots as JSON."""
+    db_url = load_settings().app.db_url
+    rows = fetch_market_snapshots(db_url=db_url, limit=limit)
+    typer.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+
+
+@app.command("count-market-data")
+def count_market_data() -> None:
+    """Print counts for market_snapshots and raw_funding_events tables."""
+    db_url = load_settings().app.db_url
+    typer.echo(
+        json.dumps(
+            {
+                "market_snapshots": count_market_snapshots(db_url),
+                "raw_funding_events": count_raw_funding_events(db_url),
+                "db_url": db_url,
+            },
+            indent=2,
+        )
+    )
+
+
+@app.command("backfill-funding")
+def backfill_funding_cmd(
+    exchange: str = typer.Option(..., "--exchange"),
+    symbols: list[str] = typer.Option(..., "--symbols"),
+    limit: int = typer.Option(100, "--limit"),
+) -> None:
+    """Backfill funding history for any registered connector.
+
+    Stub connectors return status=stub with a clear message.
+    """
+    db_url = load_settings().app.db_url
+    try:
+        result = _backfill_funding(
+            db_url=db_url, exchange=exchange, symbols=list(symbols), limit=limit
+        )
+    except KeyError as exc:
+        result = {"status": "error", "message": str(exc)}
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 

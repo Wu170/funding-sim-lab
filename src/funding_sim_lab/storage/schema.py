@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from sqlalchemy import Column, Float, Integer, String, Text, create_engine
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Float,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+)
 from sqlalchemy.orm import DeclarativeBase
 
 
@@ -10,18 +19,84 @@ class Base(DeclarativeBase):
 
 class MarketSnapshotRow(Base):
     __tablename__ = "market_snapshots"
+    __table_args__ = (
+        UniqueConstraint(
+            "ts", "exchange", "venue_symbol", name="uq_market_snapshots_ts_exch_vsym"
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     ts = Column(String, index=True, nullable=False)
     exchange = Column(String, index=True, nullable=False)
     symbol = Column(String, index=True, nullable=False)
+    canonical_symbol = Column(String, index=True, nullable=False)
+    venue_symbol = Column(String, nullable=False)
+    contract_type = Column(String, nullable=False, default="perpetual")
+    base_asset = Column(String, nullable=True)
+    quote_asset = Column(String, nullable=True)
+    settle_asset = Column(String, nullable=True)
+    funding_interval_hours = Column(Integer, nullable=False, default=8)
     funding_rate = Column(Float, nullable=False)
     mark_price = Column(Float, nullable=False)
     index_price = Column(Float, nullable=False)
     premium = Column(Float, nullable=False)
-    bid_ask_spread_bps = Column(Float, nullable=False)
-    volume_24h = Column(Float, nullable=False)
+    bid_ask_spread_bps = Column(Float, nullable=False, default=0.0)
+    volume_24h = Column(Float, nullable=False, default=0.0)
+    open_interest = Column(Float, nullable=True)
     next_funding_time = Column(String, nullable=False)
+
+
+class ExchangeInstrumentRow(Base):
+    __tablename__ = "exchange_instruments"
+    __table_args__ = (
+        UniqueConstraint("exchange", "venue_symbol", name="uq_instruments_exch_vsym"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    exchange = Column(String, index=True, nullable=False)
+    venue_symbol = Column(String, nullable=False)
+    canonical_symbol = Column(String, index=True, nullable=False)
+    contract_type = Column(String, nullable=False, default="perpetual")
+    base_asset = Column(String, nullable=True)
+    quote_asset = Column(String, nullable=True)
+    settle_asset = Column(String, nullable=True)
+    funding_interval_hours = Column(Integer, nullable=False, default=8)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class RawFundingEventRow(Base):
+    __tablename__ = "raw_funding_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "exchange", "venue_symbol", "ts", name="uq_raw_funding_exch_vsym_ts"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    exchange = Column(String, index=True, nullable=False)
+    venue_symbol = Column(String, index=True, nullable=False)
+    ts = Column(String, index=True, nullable=False)
+    raw_funding_rate = Column(Float, nullable=False)
+    mark_price = Column(Float, nullable=True)
+    index_price = Column(Float, nullable=True)
+    next_funding_time = Column(String, nullable=True)
+    funding_interval_hours = Column(Integer, nullable=False, default=8)
+    raw_payload_json = Column(Text, nullable=False, default="{}")
+
+
+class IngestionRunRow(Base):
+    __tablename__ = "ingestion_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    started_at = Column(String, nullable=False)
+    finished_at = Column(String, nullable=True)
+    exchange = Column(String, index=True, nullable=False)
+    task = Column(String, nullable=False)
+    symbols_json = Column(Text, nullable=False, default="[]")
+    raw_inserted = Column(Integer, nullable=False, default=0)
+    normalized_inserted = Column(Integer, nullable=False, default=0)
+    status = Column(String, nullable=False, default="ok")
+    message = Column(Text, nullable=True)
 
 
 class CandidateDecisionRow(Base):
