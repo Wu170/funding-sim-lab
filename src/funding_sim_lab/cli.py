@@ -8,6 +8,12 @@ from funding_sim_lab.pipelines.rollout import run_demo_rollout
 app = typer.Typer(help="Funding simulation lab CLI")
 
 
+@app.callback()
+def main() -> None:
+    """Funding simulation lab CLI."""
+    return None
+
+
 @app.command()
 def demo() -> None:
     """Run a tiny demo rollout."""
