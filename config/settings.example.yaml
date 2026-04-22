@@ -1,0 +1,24 @@
+app:
+  env: dev
+  db_url: sqlite:///./funding_sim_lab.sqlite3
+
+simulation:
+  step_seconds: 60
+  default_holding_cycles: 2
+  fee_bps: 5
+  slippage_bps: 3
+
+data:
+  symbols:
+    - BTCUSDT
+    - ETHUSDT
+  venues:
+    - okx
+    - binance
+    - bitunix
+
+policy:
+  mode: llm_assisted
+  top_k_candidates: 5
+  min_expected_net_pnl: 0.0
+  max_loss_probability: 0.35
