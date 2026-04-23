@@ -340,6 +340,22 @@ _TRAINING_SAMPLE_COLUMNS: tuple[str, ...] = (
     "feature_version",
     "label_version",
     "created_at",
+    # quality v1
+    "long_field_completeness_score",
+    "short_field_completeness_score",
+    "long_source_type",
+    "short_source_type",
+    "long_placeholder_count",
+    "short_placeholder_count",
+    "pair_quality_score",
+    "quality_bucket",
+    "is_real_real_pair",
+    "has_mark_price_both",
+    "has_volume_both",
+    "has_open_interest_both",
+    "has_spread_both",
+    "quality_version",
+    "quality_reason_json",
 )
 
 
@@ -362,16 +378,158 @@ def count_training_samples(db_url: str) -> int:
         return int(session.query(TrainingSampleRow).count())
 
 
-def fetch_training_samples(db_url: str, limit: int = 20) -> list[dict]:
+def fetch_training_samples(
+    db_url: str,
+    limit: int = 20,
+    *,
+    min_quality_score: float | None = None,
+    quality_bucket: str | None = None,
+    real_real_only: bool = False,
+) -> list[dict]:
     engine = _engine(db_url)
     with Session(engine) as session:
-        stmt = (
-            select(TrainingSampleRow)
-            .order_by(TrainingSampleRow.ts.asc(), TrainingSampleRow.id.asc())
-            .limit(limit)
-        )
+        stmt = select(TrainingSampleRow)
+        if min_quality_score is not None:
+            stmt = stmt.where(
+                TrainingSampleRow.pair_quality_score >= float(min_quality_score)
+            )
+        if quality_bucket is not None:
+            stmt = stmt.where(TrainingSampleRow.quality_bucket == quality_bucket)
+        if real_real_only:
+            stmt = stmt.where(TrainingSampleRow.is_real_real_pair.is_(True))
+        stmt = stmt.order_by(
+            TrainingSampleRow.pair_quality_score.desc().nullslast()
+            if (min_quality_score is not None or quality_bucket is not None)
+            else TrainingSampleRow.ts.asc(),
+            TrainingSampleRow.id.asc(),
+        ).limit(limit)
         result = session.execute(stmt).scalars().all()
         return [
             {"id": r.id, **{col: getattr(r, col) for col in _TRAINING_SAMPLE_COLUMNS}}
             for r in result
         ]
+
+
+def training_quality_report(db_url: str) -> dict:
+    """Return an aggregate view of the quality distribution in training_samples."""
+    from sqlalchemy import Integer, cast, func
+
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        total = int(session.query(TrainingSampleRow).count())
+        if total == 0:
+            return {
+                "total": 0,
+                "by_bucket": {"high": 0, "medium": 0, "low": 0},
+                "real_real_pairs": 0,
+                "has_mark_both": 0,
+                "has_volume_both": 0,
+                "has_open_interest_both": 0,
+                "has_spread_both": 0,
+                "by_pair": [],
+                "by_exchange_side": [],
+                "quality_version": None,
+            }
+
+        bucket_rows = session.execute(
+            select(
+                TrainingSampleRow.quality_bucket,
+                func.count(TrainingSampleRow.id),
+            ).group_by(TrainingSampleRow.quality_bucket)
+        ).all()
+        by_bucket = {"high": 0, "medium": 0, "low": 0}
+        for bucket, n in bucket_rows:
+            if bucket in by_bucket:
+                by_bucket[bucket] = int(n)
+
+        def _count_true(col) -> int:
+            return int(
+                session.execute(
+                    select(func.count(TrainingSampleRow.id)).where(col.is_(True))
+                ).scalar_one()
+            )
+
+        real_real = _count_true(TrainingSampleRow.is_real_real_pair)
+        mark_both = _count_true(TrainingSampleRow.has_mark_price_both)
+        vol_both = _count_true(TrainingSampleRow.has_volume_both)
+        oi_both = _count_true(TrainingSampleRow.has_open_interest_both)
+        sp_both = _count_true(TrainingSampleRow.has_spread_both)
+
+        pair_rows = session.execute(
+            select(
+                TrainingSampleRow.long_exchange,
+                TrainingSampleRow.short_exchange,
+                func.count(TrainingSampleRow.id),
+                func.avg(TrainingSampleRow.pair_quality_score),
+                func.sum(
+                    cast(TrainingSampleRow.is_real_real_pair, Integer)
+                ),
+            )
+            .group_by(
+                TrainingSampleRow.long_exchange,
+                TrainingSampleRow.short_exchange,
+            )
+            .order_by(func.avg(TrainingSampleRow.pair_quality_score).desc())
+        ).all()
+        by_pair = [
+            {
+                "long_exchange": le,
+                "short_exchange": se,
+                "count": int(n),
+                "avg_quality": round(float(avg or 0.0), 4),
+                "real_real_count": int(rr or 0),
+            }
+            for le, se, n, avg, rr in pair_rows
+        ]
+
+        # Per-exchange average across all pairs the exchange appears in
+        # (union of long-side and short-side rows).
+        per_exchange: dict[str, dict[str, float]] = {}
+        for side_col in (
+            TrainingSampleRow.long_exchange,
+            TrainingSampleRow.short_exchange,
+        ):
+            rows = session.execute(
+                select(
+                    side_col,
+                    func.count(TrainingSampleRow.id),
+                    func.avg(TrainingSampleRow.pair_quality_score),
+                ).group_by(side_col)
+            ).all()
+            for ex, n, avg in rows:
+                acc = per_exchange.setdefault(ex, {"count": 0, "score_sum": 0.0})
+                acc["count"] += int(n)
+                acc["score_sum"] += float(avg or 0.0) * int(n)
+        by_exchange_side = sorted(
+            (
+                {
+                    "exchange": ex,
+                    "appearances": int(v["count"]),
+                    "avg_quality": round(v["score_sum"] / v["count"], 4)
+                    if v["count"]
+                    else 0.0,
+                }
+                for ex, v in per_exchange.items()
+            ),
+            key=lambda d: d["avg_quality"],
+            reverse=True,
+        )
+
+        version = session.execute(
+            select(TrainingSampleRow.quality_version)
+            .where(TrainingSampleRow.quality_version.is_not(None))
+            .limit(1)
+        ).scalar_one_or_none()
+
+        return {
+            "total": total,
+            "by_bucket": by_bucket,
+            "real_real_pairs": real_real,
+            "has_mark_both": mark_both,
+            "has_volume_both": vol_both,
+            "has_open_interest_both": oi_both,
+            "has_spread_both": sp_both,
+            "by_pair": by_pair,
+            "by_exchange_side": by_exchange_side,
+            "quality_version": version,
+        }

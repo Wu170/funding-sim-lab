@@ -207,6 +207,23 @@ class TrainingSampleRow(Base):
     label_version = Column(String, nullable=True)
     created_at = Column(String, nullable=False)
 
+    # pair-level quality (v1) — populated by training.quality.compute_pair_quality
+    long_field_completeness_score = Column(Float, nullable=True)
+    short_field_completeness_score = Column(Float, nullable=True)
+    long_source_type = Column(String, nullable=True)
+    short_source_type = Column(String, nullable=True)
+    long_placeholder_count = Column(Integer, nullable=True)
+    short_placeholder_count = Column(Integer, nullable=True)
+    pair_quality_score = Column(Float, nullable=True, index=True)
+    quality_bucket = Column(String, nullable=True, index=True)
+    is_real_real_pair = Column(Boolean, nullable=True, default=False)
+    has_mark_price_both = Column(Boolean, nullable=True, default=False)
+    has_volume_both = Column(Boolean, nullable=True, default=False)
+    has_open_interest_both = Column(Boolean, nullable=True, default=False)
+    has_spread_both = Column(Boolean, nullable=True, default=False)
+    quality_version = Column(String, nullable=True)
+    quality_reason_json = Column(Text, nullable=True)
+
 
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)

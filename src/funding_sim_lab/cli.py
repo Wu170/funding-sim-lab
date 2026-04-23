@@ -17,6 +17,7 @@ from funding_sim_lab.storage.repository import (
     fetch_instruments,
     fetch_market_snapshots,
     fetch_training_samples,
+    training_quality_report,
 )
 from funding_sim_lab.training import build_training_samples
 
@@ -155,6 +156,22 @@ def build_training_samples_cmd(
     alignment_tolerance_seconds: int = typer.Option(
         0, "--alignment-tolerance-seconds"
     ),
+    min_quality_score: Optional[float] = typer.Option(
+        None, "--min-quality-score",
+        help="Drop samples with pair_quality_score below this threshold.",
+    ),
+    require_real_real: bool = typer.Option(
+        False, "--require-real-real",
+        help="Keep only samples where BOTH sides are source_type=real_api.",
+    ),
+    require_mark_price_both: bool = typer.Option(
+        False, "--require-mark-price-both"
+    ),
+    require_volume_both: bool = typer.Option(False, "--require-volume-both"),
+    require_open_interest_both: bool = typer.Option(
+        False, "--require-open-interest-both"
+    ),
+    require_spread_both: bool = typer.Option(False, "--require-spread-both"),
 ) -> None:
     """Build pairwise training samples from market_snapshots and persist them."""
     db_url = load_settings().app.db_url
@@ -167,6 +184,12 @@ def build_training_samples_cmd(
         symbols=list(symbols) if symbols else None,
         exchanges=list(exchanges) if exchanges else None,
         alignment_tolerance_seconds=alignment_tolerance_seconds,
+        min_quality_score=min_quality_score,
+        require_real_real=require_real_real,
+        require_mark_price_both=require_mark_price_both,
+        require_volume_both=require_volume_both,
+        require_open_interest_both=require_open_interest_both,
+        require_spread_both=require_spread_both,
     )
     typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
 
@@ -186,11 +209,31 @@ def count_training_samples_cmd() -> None:
 @app.command("show-training-samples")
 def show_training_samples_cmd(
     limit: int = typer.Option(10, "--limit"),
+    min_quality_score: Optional[float] = typer.Option(None, "--min-quality-score"),
+    quality_bucket: Optional[str] = typer.Option(
+        None, "--quality-bucket", help="high | medium | low"
+    ),
+    real_real_only: bool = typer.Option(False, "--real-real-only"),
 ) -> None:
-    """Print the first N training samples as JSON."""
+    """Print training samples as JSON, with optional quality filters."""
     db_url = load_settings().app.db_url
-    rows = fetch_training_samples(db_url=db_url, limit=limit)
+    rows = fetch_training_samples(
+        db_url=db_url,
+        limit=limit,
+        min_quality_score=min_quality_score,
+        quality_bucket=quality_bucket,
+        real_real_only=real_real_only,
+    )
     typer.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+
+
+@app.command("training-quality-report")
+def training_quality_report_cmd() -> None:
+    """Print an aggregate quality distribution over training_samples."""
+    db_url = load_settings().app.db_url
+    typer.echo(
+        json.dumps(training_quality_report(db_url), ensure_ascii=False, indent=2)
+    )
 
 
 if __name__ == "__main__":

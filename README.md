@@ -129,6 +129,44 @@ funding-sim-lab show-training-samples --limit 5
 
 每条样本额外持久化：`alignment_method`、`alignment_tolerance_seconds`、`label_horizon_count`、`is_placeholder_data`（mock/demo 为 true）、`feature_version`（当前 `v2_funding_edge`）、`label_version`（当前 `v2_tolerance_aligned`）。训练时用这些字段区分新旧样本、真实/占位数据。
 
+### 样本质量评分 / 过滤 / 分桶（v1）
+
+每个 training sample 都会同时计算 **pair-level quality**，结果落在 `training_samples` 表里并可通过 CLI 过滤。评分基于 `market_snapshots` 写入的 `source_type` / `field_completeness_score` / `placeholder_fields_json`，公式完全可解释（参见 `src/funding_sim_lab/training/quality.py`）：
+
+```
+base   = min(long_completeness, short_completeness)      # 0~1
+score  = base
+score += 0.15   两侧都是 source_type=real_api
+score += 0.15   两侧都有真实 mark_price
+score += 0.10   两侧都有真实 volume_24h
+score += 0.15   两侧都有真实 open_interest
+score += 0.10   两侧都有真实 bid_ask_spread_bps
+score *= 0.5    任一侧不是 real_api（mock/demo 惩罚）
+score -= 0.05   两侧 placeholder 合计 ≥ 8
+score  = clip(score, 0, 1)
+```
+
+分桶：`score ≥ 0.50` → **high**，`≥ 0.25` → **medium**，否则 **low**。
+
+每条样本写入这些列：`long/short_field_completeness_score`、`long/short_source_type`、`long/short_placeholder_count`、`pair_quality_score`、`quality_bucket`、`is_real_real_pair`、`has_mark_price_both`、`has_volume_both`、`has_open_interest_both`、`has_spread_both`、`quality_version`、`quality_reason_json`（完整加减分明细，便于审计）。
+
+构建时按质量过滤：
+
+```bash
+funding-sim-lab build-training-samples \
+    --lookahead-cycles 4 --alignment-tolerance-seconds 3600 \
+    --min-quality-score 0.3 --require-real-real
+```
+
+查看高质量真实样本：
+
+```bash
+funding-sim-lab show-training-samples --quality-bucket high --real-real-only --limit 10
+funding-sim-lab training-quality-report
+```
+
+`training-quality-report` 输出总数、high/medium/low 数量、每种 (long, short) pair 的平均质量、每个交易所在 long+short 两侧的平均质量排名，以及 real_real / mark_both / volume_both / open_interest_both / spread_both 计数。
+
 ### 简化假设
 
 - 单笔 notional = 10,000
