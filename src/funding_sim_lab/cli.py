@@ -114,6 +114,11 @@ def build_training_samples_cmd(
     start_ts: Optional[str] = typer.Option(None, "--start-ts"),
     end_ts: Optional[str] = typer.Option(None, "--end-ts"),
     limit_symbols: Optional[list[str]] = typer.Option(None, "--limit-symbols"),
+    symbols: Optional[list[str]] = typer.Option(None, "--symbols"),
+    exchanges: Optional[list[str]] = typer.Option(None, "--exchanges"),
+    alignment_tolerance_seconds: int = typer.Option(
+        0, "--alignment-tolerance-seconds"
+    ),
 ) -> None:
     """Build pairwise training samples from market_snapshots and persist them."""
     db_url = load_settings().app.db_url
@@ -123,6 +128,9 @@ def build_training_samples_cmd(
         start_ts=start_ts,
         end_ts=end_ts,
         limit_symbols=list(limit_symbols) if limit_symbols else None,
+        symbols=list(symbols) if symbols else None,
+        exchanges=list(exchanges) if exchanges else None,
+        alignment_tolerance_seconds=alignment_tolerance_seconds,
     )
     typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
 

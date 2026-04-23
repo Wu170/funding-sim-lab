@@ -95,6 +95,37 @@ def fetch_all_snapshots(db_url: str) -> list[dict]:
         return [_row_to_dict(r) for r in session.execute(stmt).scalars().all()]
 
 
+def fetch_snapshots_in_range(
+    db_url: str,
+    start_ts: str | None = None,
+    end_ts: str | None = None,
+    symbols: list[str] | None = None,
+    exchanges: list[str] | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    """Filtered snapshot query for incremental / bucketed training builds."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(MarketSnapshotRow)
+        if start_ts:
+            stmt = stmt.where(MarketSnapshotRow.ts >= start_ts)
+        if end_ts:
+            stmt = stmt.where(MarketSnapshotRow.ts <= end_ts)
+        if symbols:
+            wanted = [s.upper() for s in symbols]
+            stmt = stmt.where(MarketSnapshotRow.canonical_symbol.in_(wanted))
+        if exchanges:
+            stmt = stmt.where(
+                MarketSnapshotRow.exchange.in_([e.lower() for e in exchanges])
+            )
+        stmt = stmt.order_by(
+            MarketSnapshotRow.ts.asc(), MarketSnapshotRow.id.asc()
+        )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return [_row_to_dict(r) for r in session.execute(stmt).scalars().all()]
+
+
 # ---------- raw funding events ----------
 
 
@@ -245,6 +276,8 @@ _TRAINING_SAMPLE_COLUMNS: tuple[str, ...] = (
     "funding_rate_short",
     "funding_diff",
     "funding_diff_bps",
+    "funding_edge",
+    "funding_edge_bps",
     "premium_long",
     "premium_short",
     "premium_diff",
@@ -270,6 +303,12 @@ _TRAINING_SAMPLE_COLUMNS: tuple[str, ...] = (
     "label_best_holding_cycles",
     "data_quality_score",
     "label_source",
+    "alignment_method",
+    "alignment_tolerance_seconds",
+    "label_horizon_count",
+    "is_placeholder_data",
+    "feature_version",
+    "label_version",
     "created_at",
 )
 

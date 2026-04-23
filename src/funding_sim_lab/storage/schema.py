@@ -158,8 +158,13 @@ class TrainingSampleRow(Base):
     # current features
     funding_rate_long = Column(Float, nullable=False)
     funding_rate_short = Column(Float, nullable=False)
+    # funding_diff is kept for backwards compatibility (= funding_rate_long - funding_rate_short
+    # = -funding_edge). Prefer funding_edge / funding_edge_bps for training.
     funding_diff = Column(Float, nullable=False)
     funding_diff_bps = Column(Float, nullable=False)
+    # Unified directional edge: short_rate - long_rate. Positive => long side pays, pair earns.
+    funding_edge = Column(Float, nullable=True)
+    funding_edge_bps = Column(Float, nullable=True)
     premium_long = Column(Float, nullable=False)
     premium_short = Column(Float, nullable=False)
     premium_diff = Column(Float, nullable=False)
@@ -189,6 +194,12 @@ class TrainingSampleRow(Base):
     # metadata
     data_quality_score = Column(Float, nullable=False, default=1.0)
     label_source = Column(String, nullable=False, default="realized_future_snapshots_v1")
+    alignment_method = Column(String, nullable=True)
+    alignment_tolerance_seconds = Column(Integer, nullable=True)
+    label_horizon_count = Column(Integer, nullable=True)
+    is_placeholder_data = Column(Boolean, nullable=True, default=False)
+    feature_version = Column(String, nullable=True)
+    label_version = Column(String, nullable=True)
     created_at = Column(String, nullable=False)
 
 

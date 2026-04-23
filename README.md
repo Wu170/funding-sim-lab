@@ -74,18 +74,33 @@ funding-sim-lab demo
 
 ```bash
 funding-sim-lab seed-market-data --hours 48
-funding-sim-lab build-training-samples --lookahead-cycles 4
+funding-sim-lab build-training-samples --lookahead-cycles 4 --alignment-tolerance-seconds 3600
 funding-sim-lab count-training-samples
 funding-sim-lab show-training-samples --limit 5
 ```
 
-简化假设：
+### 方向语义（统一）
+
+- `funding_edge = funding_rate_short - funding_rate_long`；`funding_edge_bps = funding_edge × 10_000`。正值代表长仓付资金费、该 pair 每 cycle 收取。
+- `label_net_pnl_k = Σ notional × funding_edge(t_k) − cost`，与 `funding_edge` 同号、方向一致。
+- `funding_diff = -funding_edge` 作为历史兼容字段保留，训练时请统一使用 `funding_edge`。
+
+### 时间对齐
+
+- 跨所当前配对和未来标签查找都使用 **nearest-within-tolerance** 策略，窗口由 `--alignment-tolerance-seconds` 控制（默认 `0` = 精确匹配，与 v1 行为一致）。
+- 建议对真实数据使用 30 分钟到 1 小时容忍窗口；mock/demo 完全对齐，因此 0 即可。
+
+### 元数据与版本
+
+每条样本额外持久化：`alignment_method`、`alignment_tolerance_seconds`、`label_horizon_count`、`is_placeholder_data`（mock/demo 为 true）、`feature_version`（当前 `v2_funding_edge`）、`label_version`（当前 `v2_tolerance_aligned`）。训练时用这些字段区分新旧样本、真实/占位数据。
+
+### 简化假设
 
 - 单笔 notional = 10,000
 - 单边 fee = 4 bps；`spread_cost_bps_est = avg(spread_long, spread_short) + 2 × fee`
 - 每个持仓周期 PnL = `notional × (funding_rate_short − funding_rate_long)`（在未来时间点上取）
 - `net_pnl_k = sum(cycle_pnl for k cycles) − notional × spread_cost_bps_est / 10_000`（成本只扣一次）
-- 若任一未来 cycle 缺 snapshot，则该 horizon 以后的 label 标 `None`
+- 若任一未来 cycle 对齐失败（缺 snapshot 或超出 tolerance），则该 horizon 以后的 label 标 `None`
 - `label_best_holding_cycles` = 在非空 horizon 中 `net_pnl` 最大者
 
 ## 下一步建议

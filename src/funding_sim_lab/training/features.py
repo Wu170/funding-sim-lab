@@ -25,7 +25,13 @@ def _spread_cost_bps(long_row: dict, short_row: dict) -> float:
 
 def build_pair_features(long_row: dict, short_row: dict) -> dict:
     """Build the *current-ts* feature block for a (long, short) pair."""
-    funding_diff = float(long_row["funding_rate"]) - float(short_row["funding_rate"])
+    long_rate = float(long_row["funding_rate"])
+    short_rate = float(short_row["funding_rate"])
+    # Unified directional edge: short - long. Positive => long side pays,
+    # this pair earns per cycle. `funding_diff` is the legacy inverse field
+    # kept for backwards compatibility: funding_diff = -funding_edge.
+    funding_edge = short_rate - long_rate
+    funding_diff = long_rate - short_rate
     premium_diff = float(long_row["premium"]) - float(short_row["premium"])
     return {
         "ts": long_row["ts"],
@@ -34,8 +40,10 @@ def build_pair_features(long_row: dict, short_row: dict) -> dict:
         "short_exchange": short_row["exchange"],
         "long_venue_symbol": long_row["venue_symbol"],
         "short_venue_symbol": short_row["venue_symbol"],
-        "funding_rate_long": float(long_row["funding_rate"]),
-        "funding_rate_short": float(short_row["funding_rate"]),
+        "funding_rate_long": long_rate,
+        "funding_rate_short": short_rate,
+        "funding_edge": funding_edge,
+        "funding_edge_bps": round(funding_edge * 10_000.0, 6),
         "funding_diff": funding_diff,
         "funding_diff_bps": round(funding_diff * 10_000.0, 6),
         "premium_long": float(long_row["premium"]),
