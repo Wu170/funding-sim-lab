@@ -38,9 +38,19 @@ def backfill_funding(
     symbols: list[str],
     limit: int = 100,
     connector: ExchangeConnector | None = None,
+    end_time: datetime | None = None,
 ) -> dict:
     """Fetch funding history from `exchange`, persist raw + normalized rows,
-    and record an ingestion run. Works for any registered connector."""
+    and record an ingestion run. Works for any registered connector.
+
+    Parameters
+    ----------
+    end_time:
+        Optional upper bound for the time window.  When provided the
+        connector is asked to return events at or before this timestamp
+        (i.e. ``fetch_funding_history(..., end_time=end_time)``).  Useful
+        for chunked backfill over multi-day windows.
+    """
     init_db(db_url)
     started_at = datetime.now(timezone.utc)
 
@@ -84,7 +94,7 @@ def backfill_funding(
         pass
 
     try:
-        events = conn.fetch_funding_history(symbols=symbols, limit=limit)
+        events = conn.fetch_funding_history(symbols=symbols, limit=limit, end_time=end_time)
     except NotImplementedError as exc:
         record_ingestion_run(
             db_url=db_url,
@@ -275,6 +285,7 @@ def backfill_open_interest(
     limit: int = 100,
     alignment_tolerance_seconds: int = 3600,
     connector: ExchangeConnector | None = None,
+    end_time: datetime | None = None,
 ) -> dict:
     """Fetch OI history, persist raw points, and align them into
     ``market_snapshots``.
@@ -342,7 +353,7 @@ def backfill_open_interest(
         }
 
     try:
-        points = conn.fetch_open_interest_history(symbols=symbols, limit=limit)
+        points = conn.fetch_open_interest_history(symbols=symbols, limit=limit, end_time=end_time)
     except NotImplementedError as exc:
         record_ingestion_run(
             db_url=db_url,

@@ -38,6 +38,7 @@ from funding_sim_lab.universe import (
 )
 from funding_sim_lab.universe.service import (
     REAL_EXCHANGES,
+    get_preset_symbols as _get_preset_symbols,
     select_backfill_symbols as _select_backfill_symbols,
 )
 
@@ -547,16 +548,40 @@ def backfill_universe_cmd(
         None, "--symbols",
         help="Override auto-selected symbols with an explicit list.",
     ),
+    symbols_preset: Optional[str] = typer.Option(
+        None, "--symbols-preset",
+        help="Named symbol preset to use (e.g. 'liquid10', 'liquid20'). "
+             "Overrides --symbols and auto-selection.",
+    ),
+    chunk_hours: Optional[int] = typer.Option(
+        None, "--chunk-hours",
+        help="Split the history window into chunks of this many hours. "
+             "Useful for reliable large-scale backfill (e.g. 24 or 48).",
+    ),
+    resume: bool = typer.Option(
+        False, "--resume/--no-resume",
+        help="Skip exchange/task pairs that already have a successful ingestion run.",
+    ),
 ) -> None:
     """Batch-backfill funding / metrics / OI for the shared symbol universe.
 
     Symbols are auto-selected from the universe DB (run sync-universe first),
     sorted by the priority whitelist, capped at --symbols-limit.
+
+    Use --symbols-preset liquid10 (or liquid20) to pick a named symbol set.
+    Use --chunk-hours 24 --resume for reliable multi-day backfill with restart
+    support.
     """
     db_url = load_settings().app.db_url
     target_exchanges = [e.lower() for e in (list(exchanges) if exchanges else REAL_EXCHANGES)]
 
-    if symbols_override:
+    if symbols_preset:
+        try:
+            selected_symbols = _get_preset_symbols(symbols_preset)
+        except ValueError as exc:
+            typer.echo(json.dumps({"error": str(exc)}, indent=2))
+            raise typer.Exit(code=1) from exc
+    elif symbols_override:
         collected: list[str] = []
         for raw in list(symbols_override) + list(ctx.args):
             for part in str(raw).replace(",", " ").split():
@@ -584,9 +609,11 @@ def backfill_universe_cmd(
         )
         raise typer.Exit(code=1)
 
+    chunk_info = f" chunk_hours={chunk_hours}" if chunk_hours else ""
+    resume_info = " resume=True" if resume else ""
     typer.echo(
         f"[backfill-universe] Selected {len(selected_symbols)} symbols "
-        f"across {len(target_exchanges)} exchanges ({days}d window)"
+        f"across {len(target_exchanges)} exchanges ({days}d window{chunk_info}{resume_info})"
     )
 
     def _progress(step: str, exchange: str, detail: str) -> None:
@@ -601,6 +628,8 @@ def backfill_universe_cmd(
         include_open_interest=include_open_interest,
         alignment_tolerance_seconds=alignment_tolerance_seconds,
         progress_callback=_progress,
+        chunk_hours=chunk_hours,
+        resume=resume,
     )
     summary["selected_symbols"] = selected_symbols
     typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))

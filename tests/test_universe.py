@@ -633,3 +633,335 @@ class TestCLICoverageReport:
         data = json.loads(result.output)
         assert "training_samples" in data
         assert "universe" in data
+
+
+# ---------------------------------------------------------------------------
+# §八 Phase 8: presets, chunking, resume, tail stats
+# ---------------------------------------------------------------------------
+
+
+class TestUniversePresets:
+    def test_liquid10_returns_10_symbols(self) -> None:
+        from funding_sim_lab.universe.service import get_preset_symbols
+
+        symbols = get_preset_symbols("liquid10")
+        assert len(symbols) == 10
+        assert all(s.endswith("USDT") for s in symbols)
+
+    def test_liquid20_returns_20_symbols(self) -> None:
+        from funding_sim_lab.universe.service import get_preset_symbols
+
+        symbols = get_preset_symbols("liquid20")
+        assert len(symbols) == 20
+        assert all(s.endswith("USDT") for s in symbols)
+
+    def test_liquid10_is_subset_of_liquid20(self) -> None:
+        from funding_sim_lab.universe.service import get_preset_symbols
+
+        l10 = set(get_preset_symbols("liquid10"))
+        l20 = set(get_preset_symbols("liquid20"))
+        assert l10.issubset(l20)
+
+    def test_unknown_preset_raises_value_error(self) -> None:
+        from funding_sim_lab.universe.service import get_preset_symbols
+
+        with pytest.raises(ValueError, match="Unknown universe preset"):
+            get_preset_symbols("nonexistent_preset")
+
+    def test_btcusdt_first_in_liquid10(self) -> None:
+        from funding_sim_lab.universe.service import get_preset_symbols
+
+        symbols = get_preset_symbols("liquid10")
+        assert symbols[0] == "BTCUSDT"
+
+    def test_universe_presets_keys(self) -> None:
+        from funding_sim_lab.universe.service import UNIVERSE_PRESETS
+
+        assert "liquid10" in UNIVERSE_PRESETS
+        assert "liquid20" in UNIVERSE_PRESETS
+
+
+class TestChunkingPipeline:
+    def test_chunk_hours_splits_into_multiple_calls(self, temp_db_url: str) -> None:
+        """With chunk_hours=12 and days=1, expect 2 funding calls per exchange."""
+        from funding_sim_lab.pipelines.backfill_universe import run_backfill_universe
+
+        call_count: list[int] = []
+
+        def _fake_funding(**kw):
+            call_count.append(1)
+            return {"inserted_raw": 1}
+
+        def _fake_capability(exchange):
+            cap = MagicMock()
+            cap.supports_open_interest_history = False
+            return cap
+
+        with (
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.backfill_funding",
+                side_effect=_fake_funding,
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.backfill_market_metrics",
+                return_value={"inserted_snapshots": 0},
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.get_capability",
+                side_effect=_fake_capability,
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.fetch_ingestion_runs",
+                return_value=[],
+            ),
+        ):
+            result = run_backfill_universe(
+                db_url=temp_db_url,
+                symbols=["BTCUSDT"],
+                exchanges=["binance"],
+                days=1,
+                chunk_hours=12,
+                include_open_interest=False,
+            )
+
+        # days=1, chunk_hours=12 → ceil(24/12) = 2 chunks
+        assert len(call_count) == 2
+        assert result["chunk_hours"] == 12
+
+    def test_chunk_hours_passes_end_time_to_service(self, temp_db_url: str) -> None:
+        """Verify end_time kwarg is actually passed through."""
+        from funding_sim_lab.pipelines.backfill_universe import run_backfill_universe
+
+        end_times_seen: list[Any] = []
+
+        def _fake_funding(**kw):
+            end_times_seen.append(kw.get("end_time"))
+            return {"inserted_raw": 0}
+
+        def _fake_capability(exchange):
+            cap = MagicMock()
+            cap.supports_open_interest_history = False
+            return cap
+
+        with (
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.backfill_funding",
+                side_effect=_fake_funding,
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.backfill_market_metrics",
+                return_value={"inserted_snapshots": 0},
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.get_capability",
+                side_effect=_fake_capability,
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.fetch_ingestion_runs",
+                return_value=[],
+            ),
+        ):
+            run_backfill_universe(
+                db_url=temp_db_url,
+                symbols=["BTCUSDT"],
+                exchanges=["binance"],
+                days=2,
+                chunk_hours=24,
+                include_open_interest=False,
+            )
+
+        # All chunks should have non-None end_time
+        assert all(et is not None for et in end_times_seen)
+
+    def test_build_time_windows_count(self) -> None:
+        from funding_sim_lab.pipelines.backfill_universe import _build_time_windows
+
+        windows = _build_time_windows(days=3, chunk_hours=24)
+        assert len(windows) == 3
+
+    def test_build_time_windows_ordered_oldest_first(self) -> None:
+        from funding_sim_lab.pipelines.backfill_universe import _build_time_windows
+
+        windows = _build_time_windows(days=3, chunk_hours=24)
+        # Each window's start should be earlier than the next
+        for i in range(len(windows) - 1):
+            assert windows[i][0] < windows[i + 1][0]
+
+
+class TestResumePipeline:
+    def test_resume_skips_when_completed_runs_exist(self, temp_db_url: str) -> None:
+        """When resume=True and there are 'ok' ingestion runs, funding calls are skipped."""
+        from funding_sim_lab.pipelines.backfill_universe import run_backfill_universe
+
+        call_count: list[int] = []
+
+        def _fake_funding(**kw):
+            call_count.append(1)
+            return {"inserted_raw": 0}
+
+        def _fake_capability(exchange):
+            cap = MagicMock()
+            cap.supports_open_interest_history = False
+            return cap
+
+        # Simulate already-completed runs for (binance, backfill_funding)
+        completed_runs = [
+            {"exchange": "binance", "task": "backfill_funding", "status": "ok"}
+        ]
+
+        with (
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.backfill_funding",
+                side_effect=_fake_funding,
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.backfill_market_metrics",
+                return_value={"inserted_snapshots": 0},
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.get_capability",
+                side_effect=_fake_capability,
+            ),
+            patch(
+                "funding_sim_lab.pipelines.backfill_universe.fetch_ingestion_runs",
+                return_value=completed_runs,
+            ),
+        ):
+            result = run_backfill_universe(
+                db_url=temp_db_url,
+                symbols=["BTCUSDT"],
+                exchanges=["binance"],
+                days=1,
+                chunk_hours=12,
+                resume=True,
+                include_open_interest=False,
+            )
+
+        # All chunks skipped because (binance, backfill_funding) is in completed_keys
+        assert len(call_count) == 0
+        assert result["per_exchange"]["binance"]["chunks_skipped"] == 2  # 2 chunks
+
+
+class TestCLIPresetOption:
+    def test_backfill_universe_with_symbols_preset(self, temp_db_url: str) -> None:
+        runner = CliRunner()
+
+        captured_symbols: list[list[str]] = []
+
+        def _fake_run(**kw):
+            captured_symbols.append(kw.get("symbols", []))
+            return {
+                "symbols_processed": 10,
+                "exchanges_processed": 4,
+                "exchange_symbol_pairs_processed": 40,
+                "raw_rows_inserted": 0,
+                "snapshots_updated": 0,
+                "oi_rows_inserted": 0,
+                "failures": [],
+                "failure_count": 0,
+                "per_exchange": {},
+                "days": 7,
+                "funding_limit_used": 20,
+                "oi_limit_used": 168,
+                "chunk_hours": None,
+                "resume": False,
+            }
+
+        with (
+            patch("funding_sim_lab.cli._run_backfill_universe", side_effect=_fake_run),
+            patch("funding_sim_lab.cli.load_settings") as mock_settings,
+        ):
+            mock_settings.return_value.app.db_url = temp_db_url
+            result = runner.invoke(
+                app,
+                ["backfill-universe", "--symbols-preset", "liquid10", "--days", "7"],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert len(captured_symbols) == 1
+        assert len(captured_symbols[0]) == 10
+
+    def test_backfill_universe_unknown_preset_exits_1(self, temp_db_url: str) -> None:
+        runner = CliRunner()
+        with patch("funding_sim_lab.cli.load_settings") as mock_settings:
+            mock_settings.return_value.app.db_url = temp_db_url
+            result = runner.invoke(
+                app,
+                ["backfill-universe", "--symbols-preset", "unknown_preset"],
+            )
+
+        assert result.exit_code == 1
+
+    def test_backfill_universe_chunk_hours_in_summary(self, temp_db_url: str) -> None:
+        with _patch_connectors(_INSTRUMENT_MAP):
+            sync_universe(temp_db_url)
+
+        runner = CliRunner()
+
+        def _fake_run(**kw):
+            return {
+                "symbols_processed": 2,
+                "exchanges_processed": 4,
+                "exchange_symbol_pairs_processed": 8,
+                "raw_rows_inserted": 0,
+                "snapshots_updated": 0,
+                "oi_rows_inserted": 0,
+                "failures": [],
+                "failure_count": 0,
+                "per_exchange": {},
+                "days": 7,
+                "funding_limit_used": 20,
+                "oi_limit_used": 168,
+                "chunk_hours": kw.get("chunk_hours"),
+                "resume": kw.get("resume", False),
+            }
+
+        with (
+            patch("funding_sim_lab.cli._run_backfill_universe", side_effect=_fake_run),
+            patch("funding_sim_lab.cli.load_settings") as mock_settings,
+        ):
+            mock_settings.return_value.app.db_url = temp_db_url
+            result = runner.invoke(
+                app,
+                [
+                    "backfill-universe",
+                    "--symbols-preset", "liquid10",
+                    "--days", "7",
+                    "--chunk-hours", "24",
+                    "--resume",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        import json
+        data = json.loads(result.output.split("\n", 1)[-1])  # skip echo line
+        assert data["chunk_hours"] == 24
+        assert data["resume"] is True
+
+
+class TestTailStats:
+    def test_training_quality_report_has_tail_stats_when_empty(
+        self, temp_db_url: str
+    ) -> None:
+        from funding_sim_lab.storage.repository import training_quality_report
+
+        report = training_quality_report(temp_db_url)
+        # When there are no samples, tail_stats should still be present
+        assert "tail_stats" in report
+        assert report["tail_stats"]["funding_edge_bps_max"] is None
+
+    def test_training_quality_report_has_by_symbol_when_empty(
+        self, temp_db_url: str
+    ) -> None:
+        from funding_sim_lab.storage.repository import training_quality_report
+
+        report = training_quality_report(temp_db_url)
+        assert "by_symbol" in report
+        assert report["by_symbol"] == []
+
+    def test_coverage_report_includes_tail_stats(self, temp_db_url: str) -> None:
+        report = coverage_report(temp_db_url, save=False)
+        ts = report["training_samples"]
+        assert "tail_stats" in ts
+        assert "by_symbol" in ts
+

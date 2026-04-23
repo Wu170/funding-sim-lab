@@ -638,6 +638,15 @@ def training_quality_report(db_url: str) -> dict:
                 "by_pair": [],
                 "by_exchange_side": [],
                 "quality_version": None,
+                "tail_stats": {
+                    "funding_edge_bps_max": None,
+                    "funding_edge_bps_p99": None,
+                    "funding_edge_bps_p95": None,
+                    "label_net_pnl_2c_max": None,
+                    "label_net_pnl_2c_p99": None,
+                    "label_net_pnl_2c_p95": None,
+                },
+                "by_symbol": [],
             }
 
         bucket_rows = session.execute(
@@ -730,6 +739,63 @@ def training_quality_report(db_url: str) -> dict:
             .limit(1)
         ).scalar_one_or_none()
 
+        # --- tail percentile stats (load into Python; SQLite has no PERCENTILE_CONT) ---
+        funding_edge_vals = [
+            float(v)
+            for (v,) in session.execute(
+                select(TrainingSampleRow.funding_edge_bps).where(
+                    TrainingSampleRow.funding_edge_bps.is_not(None)
+                )
+            ).all()
+        ]
+        pnl_2c_vals = [
+            float(v)
+            for (v,) in session.execute(
+                select(TrainingSampleRow.label_net_pnl_2_cycles).where(
+                    TrainingSampleRow.label_net_pnl_2_cycles.is_not(None)
+                )
+            ).all()
+        ]
+
+        def _percentile(values: list[float], p: float) -> float | None:
+            if not values:
+                return None
+            sorted_v = sorted(values)
+            idx = (p / 100) * (len(sorted_v) - 1)
+            lo = int(idx)
+            hi = min(lo + 1, len(sorted_v) - 1)
+            frac = idx - lo
+            return round(sorted_v[lo] + frac * (sorted_v[hi] - sorted_v[lo]), 6)
+
+        tail_stats: dict[str, Any] = {
+            "funding_edge_bps_max": round(max(funding_edge_vals), 6) if funding_edge_vals else None,
+            "funding_edge_bps_p99": _percentile(funding_edge_vals, 99),
+            "funding_edge_bps_p95": _percentile(funding_edge_vals, 95),
+            "label_net_pnl_2c_max": round(max(pnl_2c_vals), 6) if pnl_2c_vals else None,
+            "label_net_pnl_2c_p99": _percentile(pnl_2c_vals, 99),
+            "label_net_pnl_2c_p95": _percentile(pnl_2c_vals, 95),
+        }
+
+        # --- per-symbol breakdown ---
+        sym_rows = session.execute(
+            select(
+                TrainingSampleRow.canonical_symbol,
+                func.count(TrainingSampleRow.id),
+                func.avg(TrainingSampleRow.funding_edge_bps),
+                func.max(TrainingSampleRow.funding_edge_bps),
+            ).group_by(TrainingSampleRow.canonical_symbol)
+            .order_by(func.avg(TrainingSampleRow.funding_edge_bps).desc())
+        ).all()
+        by_symbol = [
+            {
+                "symbol": sym,
+                "count": int(n),
+                "avg_funding_edge_bps": round(float(avg or 0.0), 4),
+                "max_funding_edge_bps": round(float(mx or 0.0), 4),
+            }
+            for sym, n, avg, mx in sym_rows
+        ]
+
         return {
             "total": total,
             "by_bucket": by_bucket,
@@ -741,6 +807,8 @@ def training_quality_report(db_url: str) -> dict:
             "by_pair": by_pair,
             "by_exchange_side": by_exchange_side,
             "quality_version": version,
+            "tail_stats": tail_stats,
+            "by_symbol": by_symbol,
         }
 
 

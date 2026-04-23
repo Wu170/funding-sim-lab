@@ -16,7 +16,15 @@ from __future__ import annotations
 from funding_sim_lab.universe.service import (
     build_universe_summary,
     coverage_report,
+    get_preset_symbols,
     sync_universe,
+    UNIVERSE_PRESETS,
 )
 
-__all__ = ["sync_universe", "build_universe_summary", "coverage_report"]
+__all__ = [
+    "sync_universe",
+    "build_universe_summary",
+    "coverage_report",
+    "get_preset_symbols",
+    "UNIVERSE_PRESETS",
+]

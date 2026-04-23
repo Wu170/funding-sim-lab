@@ -43,6 +43,60 @@ PRIORITY_WHITELIST: list[str] = [
     "WIF",
 ]
 
+# Named universe presets for CLI use (--symbols-preset liquid10).
+# Values are canonical USDT perpetual symbols.  Only symbols that appear on
+# ≥2 real exchanges are included (verified at time of writing; sync-universe
+# will show actual coverage).
+UNIVERSE_PRESETS: dict[str, list[str]] = {
+    "liquid10": [
+        "BTCUSDT",
+        "ETHUSDT",
+        "SOLUSDT",
+        "BNBUSDT",
+        "XRPUSDT",
+        "DOGEUSDT",
+        "ADAUSDT",
+        "AVAXUSDT",
+        "ARBUSDT",
+        "OPUSDT",
+    ],
+    "liquid20": [
+        "BTCUSDT",
+        "ETHUSDT",
+        "SOLUSDT",
+        "BNBUSDT",
+        "XRPUSDT",
+        "DOGEUSDT",
+        "ADAUSDT",
+        "AVAXUSDT",
+        "ARBUSDT",
+        "OPUSDT",
+        "LINKUSDT",
+        "LTCUSDT",
+        "BCHUSDT",
+        "DOTUSDT",
+        "TRXUSDT",
+        "SUIUSDT",
+        "TONUSDT",
+        "APTUSDT",
+        "WIFUSDT",
+        "PEPEUSDT",
+    ],
+}
+
+
+def get_preset_symbols(preset: str) -> list[str]:
+    """Return the canonical symbol list for a named preset.
+
+    Raises ``ValueError`` for unknown presets.
+    """
+    if preset not in UNIVERSE_PRESETS:
+        raise ValueError(
+            f"Unknown universe preset {preset!r}. "
+            f"Available: {sorted(UNIVERSE_PRESETS)}"
+        )
+    return list(UNIVERSE_PRESETS[preset])
+
 # The four real exchanges (stubs/demo are excluded from universe sync).
 REAL_EXCHANGES: list[str] = ["binance", "okx", "bybit", "bitunix"]
 
@@ -234,6 +288,8 @@ def coverage_report(
             "has_volume_both": quality["has_volume_both"],
             "has_spread_both": quality["has_spread_both"],
             "by_pair": quality["by_pair"],
+            "tail_stats": quality.get("tail_stats", {}),
+            "by_symbol": quality.get("by_symbol", []),
         },
         "universe": {
             "per_exchange": universe_counts["per_exchange"],
