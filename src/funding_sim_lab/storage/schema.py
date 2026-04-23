@@ -311,6 +311,43 @@ class CoverageReportRow(Base):
     details_json = Column(Text, nullable=True)
 
 
+class RawOrderbookSnapshotRow(Base):
+    """One L2 order-book snapshot captured by ``snapshot-depth``."""
+
+    __tablename__ = "raw_orderbook_snapshots"
+    __table_args__ = (
+        UniqueConstraint(
+            "exchange", "venue_symbol", "ts",
+            name="uq_raw_orderbook_exch_vsym_ts",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ts = Column(String, index=True, nullable=False)
+    exchange = Column(String, index=True, nullable=False)
+    venue_symbol = Column(String, index=True, nullable=False)
+    canonical_symbol = Column(String, index=True, nullable=True)
+    levels_requested = Column(Integer, nullable=False, default=10)
+
+    # Raw side arrays stored as JSON text (best-first price/qty pairs)
+    bids_json = Column(Text, nullable=False, default="[]")
+    asks_json = Column(Text, nullable=False, default="[]")
+
+    # Aggregated convenience columns — computed at insert time
+    best_bid = Column(Float, nullable=True)
+    best_ask = Column(Float, nullable=True)
+    spread_bps = Column(Float, nullable=True)
+
+    bid_depth_notional_1 = Column(Float, nullable=True)   # top-1 bid depth (USD)
+    ask_depth_notional_1 = Column(Float, nullable=True)
+    bid_depth_notional_5 = Column(Float, nullable=True)   # top-5 cumulative
+    ask_depth_notional_5 = Column(Float, nullable=True)
+    bid_depth_notional_10 = Column(Float, nullable=True)  # top-10 cumulative
+    ask_depth_notional_10 = Column(Float, nullable=True)
+
+    raw_payload_json = Column(Text, nullable=False, default="{}")
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)

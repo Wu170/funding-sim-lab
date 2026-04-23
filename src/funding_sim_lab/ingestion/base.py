@@ -14,6 +14,7 @@ from funding_sim_lab.ingestion.types import (
     InstrumentInfo,
     RawFundingEvent,
     RawOpenInterestPoint,
+    RawOrderbookSnapshot,
 )
 
 
@@ -105,6 +106,22 @@ class ExchangeConnector(ABC):
         """
         raise NotImplementedError(
             f"{self.exchange_name} does not provide open-interest history"
+        )
+
+    def fetch_orderbook_snapshot(
+        self,
+        symbols: list[str],
+        levels: int = 10,
+    ) -> list[RawOrderbookSnapshot]:
+        """Return a current L2 order-book snapshot for each symbol.
+
+        ``levels`` is the number of price levels (depth) requested per
+        side; connectors may return fewer if the exchange imposes limits.
+        Connectors that genuinely cannot provide L2 depth should raise
+        ``NotImplementedError``.
+        """
+        raise NotImplementedError(
+            f"{self.exchange_name} does not provide orderbook snapshots"
         )
 
     def normalize_symbol(self, raw_symbol: str) -> str:

@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint, RawOrderbookSnapshot
 
 
 def _to_float(value: Any) -> float | None:
@@ -139,13 +139,16 @@ class BybitReferenceConnector(HttpConnectorTemplate):
 
     # ---- enrichment: attach ticker fields to the latest event --------------
 
+    def _safe_get(self, path: str, params: dict | None = None) -> Any:
+        try:
+            return self._http_get(path, params)
+        except Exception:
+            return None
+
     def _fetch_ticker_map(self) -> dict[str, dict]:
         """Return ``{symbol -> ticker_row}`` for all linear perpetuals."""
         path, params = self._tickers_endpoint()
-        try:
-            raw = self._http_get(path, params)
-        except Exception:
-            return {}
+        raw = self._safe_get(path, params)
         if not isinstance(raw, dict):
             return {}
         rows = raw.get("result", {}).get("list", []) or []
@@ -334,4 +337,43 @@ class BybitReferenceConnector(HttpConnectorTemplate):
                         raw_payload=dict(row),
                     )
                 )
+        return out
+
+    # ---- orderbook snapshot -----------------------------------------------
+
+    def fetch_orderbook_snapshot(
+        self,
+        symbols: list[str],
+        levels: int = 10,
+    ) -> list[RawOrderbookSnapshot]:
+        """Fetch current L2 depth via /v5/market/orderbook.
+
+        Bybit supports limit 1–200 for linear perpetuals.
+        """
+        if not symbols:
+            return []
+        limit = max(1, min(int(levels), 200))
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[RawOrderbookSnapshot] = []
+        for sym in (s.upper() for s in symbols):
+            raw = self._safe_get(
+                "/v5/market/orderbook",
+                {"category": "linear", "symbol": sym, "limit": limit},
+            )
+            if not isinstance(raw, dict):
+                continue
+            result = raw.get("result") or {}
+            bids = [[float(p), float(q)] for p, q in result.get("b", [])[:levels]]
+            asks = [[float(p), float(q)] for p, q in result.get("a", [])[:levels]]
+            out.append(
+                RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    bids=bids,
+                    asks=asks,
+                    levels_requested=levels,
+                    raw_payload={"seq": result.get("seq"), "ts": result.get("ts")},
+                )
+            )
         return out

@@ -51,6 +51,24 @@ class RawFundingEvent(BaseModel):
     raw_payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class RawOrderbookSnapshot(BaseModel):
+    """A point-in-time L2 order-book snapshot.
+
+    ``bids`` and ``asks`` are lists of ``[price, qty]`` pairs ordered
+    best-first (highest bid first, lowest ask first). Connectors should
+    include all levels they received; the depth-analysis layer will
+    aggregate to top-1/5/10 as needed.
+    """
+
+    exchange: str
+    venue_symbol: str
+    ts: str  # ISO 8601
+    bids: list[list[float]]  # [[price, qty], ...]  best-first
+    asks: list[list[float]]  # [[price, qty], ...]  best-first
+    levels_requested: int = 10
+    raw_payload: dict[str, Any] = Field(default_factory=dict)
+
+
 class RawOpenInterestPoint(BaseModel):
     """A single historical open-interest observation.
 

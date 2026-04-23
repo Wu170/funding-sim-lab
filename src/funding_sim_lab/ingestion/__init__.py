@@ -17,14 +17,16 @@ from funding_sim_lab.ingestion.service import (
     backfill_market_metrics,
     backfill_open_interest,
     seed_mock_market_data,
+    snapshot_orderbook_depth,
 )
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint, RawOrderbookSnapshot
 
 __all__ = [
     "ExchangeConnector",
     "InstrumentInfo",
     "RawFundingEvent",
     "RawOpenInterestPoint",
+    "RawOrderbookSnapshot",
     "backfill_funding",
     "backfill_market_metrics",
     "backfill_open_interest",
@@ -32,4 +34,5 @@ __all__ = [
     "list_connectors",
     "register_connector",
     "seed_mock_market_data",
+    "snapshot_orderbook_depth",
 ]

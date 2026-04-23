@@ -14,6 +14,7 @@ from funding_sim_lab.ingestion import backfill_market_metrics as _backfill_marke
 from funding_sim_lab.ingestion import backfill_open_interest as _backfill_open_interest
 from funding_sim_lab.ingestion import list_connectors as _list_connectors
 from funding_sim_lab.ingestion import seed_mock_market_data
+from funding_sim_lab.ingestion import snapshot_orderbook_depth as _snapshot_orderbook_depth
 from funding_sim_lab.ingestion.capabilities import list_capabilities
 from funding_sim_lab.modeling.train import evaluate_baseline as _evaluate_baseline
 from funding_sim_lab.modeling.train import train_baseline as _train_baseline
@@ -698,6 +699,206 @@ def tail_opportunity_report_cmd(
         result["shortlist"] = sl
 
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command(
+    "snapshot-depth",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": False},
+)
+def snapshot_depth_cmd(
+    ctx: typer.Context,
+    exchange: str = typer.Option(..., "--exchange", help="Exchange name (binance|okx|bybit|bitunix)."),
+    symbols: list[str] = typer.Option(..., "--symbols", help="One or more canonical symbols."),
+    levels: int = typer.Option(10, "--levels", help="Number of depth levels per side to fetch."),
+) -> None:
+    """Fetch and persist an L2 depth snapshot for the given exchange + symbols.
+
+    Symbols can be repeated (``--symbols DOTUSDT --symbols WIFUSDT``) or
+    comma/space-separated after a single flag.
+
+    Outputs a JSON summary including best_bid, best_ask, spread_bps,
+    and cumulative bid/ask notional at top-1/5/10 levels.
+    """
+    collected: list[str] = []
+    for raw in list(symbols) + list(ctx.args):
+        for part in str(raw).replace(",", " ").split():
+            if part:
+                collected.append(part)
+    db_url = load_settings().app.db_url
+    try:
+        result = _snapshot_orderbook_depth(
+            db_url=db_url, exchange=exchange, symbols=collected, levels=levels
+        )
+    except KeyError as exc:
+        result = {"status": "error", "message": str(exc)}
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command(
+    "evaluate-shortlist-depth",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": False},
+)
+def evaluate_shortlist_depth_cmd(
+    ctx: typer.Context,
+    symbols: list[str] = typer.Option(
+        ..., "--symbols",
+        help="Canonical symbols to evaluate (e.g. DOTUSDT 0GUSDT WIFUSDT).",
+    ),
+    pairs: list[str] = typer.Option(
+        ..., "--pairs",
+        help="Exchange pairs in long:short format (e.g. binance:bitunix bybit:bitunix).",
+    ),
+    notional: float = typer.Option(
+        5000.0, "--notional", help="Target notional in USD per leg."
+    ),
+    levels: int = typer.Option(
+        10, "--levels", help="Number of depth levels to fetch and analyse."
+    ),
+) -> None:
+    """Evaluate shortlist symbol+pair combos for depth feasibility.
+
+    For each (symbol, long_exchange, short_exchange) combination:
+      1. Fetches live L2 depth from both exchanges.
+      2. Runs the depth-aware fill simulation for --notional USD.
+      3. Computes depth-adjusted expected_pnl vs latest funding_edge_bps.
+
+    Outputs JSON with per-combo feasibility flags and cost breakdown.
+
+    Example::
+
+        funding-sim-lab evaluate-shortlist-depth \\
+            --symbols DOTUSDT 0GUSDT WIFUSDT \\
+            --pairs binance:bitunix bybit:bitunix okx:bitunix \\
+            --notional 5000
+    """
+    from funding_sim_lab.costs.depth import evaluate_pair_depth
+    from funding_sim_lab.ingestion.registry import get_connector
+    from funding_sim_lab.storage.repository import by_symbol_pair_tail_stats
+
+    # Normalize symbols / pairs input
+    sym_list: list[str] = []
+    for raw in list(symbols) + list(ctx.args):
+        for part in str(raw).replace(",", " ").split():
+            if part and ":" not in part:
+                sym_list.append(part.upper())
+
+    pair_list: list[tuple[str, str]] = []
+    for raw in list(pairs) + list(ctx.args):
+        for part in str(raw).replace(",", " ").split():
+            if ":" in part:
+                lo, sh = part.split(":", 1)
+                pair_list.append((lo.lower(), sh.lower()))
+
+    db_url = load_settings().app.db_url
+
+    # Load tail stats for funding_edge reference (p99 as proxy for expected edge)
+    tail = by_symbol_pair_tail_stats(db_url, sort_by="p99_label_net_pnl_2_cycles", limit=500)
+    # Build lookup: (symbol, long_ex, short_ex) -> p99_pnl, max_edge
+    tail_map = {
+        (r["symbol"], r["long_exchange"], r["short_exchange"]): r
+        for r in tail
+    }
+
+    results = []
+    errors: list[str] = []
+
+    for sym in sym_list:
+        for long_ex, short_ex in pair_list:
+            # Fetch depth from both exchanges
+            try:
+                long_conn = get_connector(long_ex)
+                long_snaps = long_conn.fetch_orderbook_snapshot([sym], levels=levels)
+            except Exception as exc:
+                errors.append(f"{long_ex}/{sym}: {exc}")
+                long_snaps = []
+
+            try:
+                short_conn = get_connector(short_ex)
+                short_snaps = short_conn.fetch_orderbook_snapshot([sym], levels=levels)
+            except Exception as exc:
+                errors.append(f"{short_ex}/{sym}: {exc}")
+                short_snaps = []
+
+            # Match venue_symbol best-effort (first returned snap for the canonical)
+            long_snap = long_snaps[0] if long_snaps else None
+            short_snap = short_snaps[0] if short_snaps else None
+
+            # Look up historical tail stats
+            hist = tail_map.get((sym, long_ex, short_ex))
+            hist_edge = hist.get("max_funding_edge_bps") if hist else None
+            hist_p99_pnl = hist.get("p99_label_net_pnl_2_cycles") if hist else None
+
+            # Run depth evaluation
+            if long_snap and short_snap:
+                depth_eval = evaluate_pair_depth(
+                    long_exchange=long_ex,
+                    long_venue_symbol=long_snap.venue_symbol,
+                    long_bids=long_snap.bids,
+                    long_asks=long_snap.asks,
+                    short_exchange=short_ex,
+                    short_venue_symbol=short_snap.venue_symbol,
+                    short_bids=short_snap.bids,
+                    short_asks=short_snap.asks,
+                    target_notional=notional,
+                    funding_edge_bps=hist_edge,
+                )
+            else:
+                depth_eval = {
+                    "long_exchange": long_ex,
+                    "short_exchange": short_ex,
+                    "depth_feasible": False,
+                    "status": "no_depth_data",
+                    "long_data_available": long_snap is not None,
+                    "short_data_available": short_snap is not None,
+                }
+
+            results.append({
+                "symbol": sym,
+                "long_exchange": long_ex,
+                "short_exchange": short_ex,
+                "historical_max_funding_edge_bps": hist_edge,
+                "historical_p99_label_net_pnl_2c": hist_p99_pnl,
+                "depth_evaluation": depth_eval,
+            })
+
+            # Persist snapshots if we got them
+            if long_snap:
+                try:
+                    from funding_sim_lab.storage.repository import insert_orderbook_snapshots
+                    insert_orderbook_snapshots(db_url, [long_snap])
+                except Exception:
+                    pass
+            if short_snap:
+                try:
+                    from funding_sim_lab.storage.repository import insert_orderbook_snapshots
+                    insert_orderbook_snapshots(db_url, [short_snap])
+                except Exception:
+                    pass
+
+    # Sort by depth_feasible desc, then by depth_adjusted_pnl desc
+    def _sort_key(r: dict) -> tuple:
+        de = r.get("depth_evaluation", {})
+        feasible = de.get("depth_feasible", False)
+        adj_pnl = de.get("depth_adjusted_pnl_bps") or -9999.0
+        return (int(feasible), adj_pnl)
+
+    results.sort(key=_sort_key, reverse=True)
+
+    output = {
+        "notional": notional,
+        "levels": levels,
+        "symbols_evaluated": sym_list,
+        "pairs_evaluated": [f"{lo}:{sh}" for lo, sh in pair_list],
+        "combos_total": len(results),
+        "combos_depth_feasible": sum(
+            1 for r in results if r.get("depth_evaluation", {}).get("depth_feasible")
+        ),
+        "results": results,
+    }
+    if errors:
+        output["errors"] = errors
+
+    typer.echo(json.dumps(output, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

@@ -29,6 +29,9 @@ class ConnectorCapability:
     supports_ticker_snapshot: bool = False
     supports_spread_snapshot: bool = False
     supports_volume_snapshot: bool = False
+    # v5 orderbook depth capabilities
+    supports_orderbook_snapshot: bool = False
+    supports_orderbook_levels: int = 0  # max depth levels available (0 = none)
     notes: str = ""
 
 
@@ -86,6 +89,8 @@ def _bootstrap() -> None:
             supports_ticker_snapshot=True,
             supports_spread_snapshot=True,
             supports_volume_snapshot=True,
+            supports_orderbook_snapshot=True,
+            supports_orderbook_levels=20,
             supports_live_stream=False,
             funding_interval_mode="variable",
             requires_auth=False,
@@ -94,7 +99,8 @@ def _bootstrap() -> None:
                 "/fapi/v1 endpoints. Market-metrics snapshot combines "
                 "premiumIndex (mark/index/lastFundingRate), openInterest, "
                 "ticker/24hr (volume) and ticker/bookTicker (spread). OI "
-                "history uses public /futures/data/openInterestHist."
+                "history uses public /futures/data/openInterestHist. "
+                "Orderbook snapshot via /fapi/v1/depth (up to 20 levels)."
             ),
         ),
         ConnectorCapability(
@@ -110,6 +116,8 @@ def _bootstrap() -> None:
             supports_ticker_snapshot=True,
             supports_spread_snapshot=True,
             supports_volume_snapshot=True,
+            supports_orderbook_snapshot=True,
+            supports_orderbook_levels=20,
             supports_live_stream=False,
             funding_interval_mode="variable",
             requires_auth=False,
@@ -120,7 +128,7 @@ def _bootstrap() -> None:
                 "snapshot uses mark-price, funding-rate, open-interest and "
                 "/api/v5/market/ticker (volume + bid/ask). OI history via "
                 "/api/v5/rubik/stat/contracts/open-interest-volume (ccy-level "
-                "1H series)."
+                "1H series). Orderbook snapshot via /api/v5/market/books (up to 20 levels)."
             ),
         ),
         ConnectorCapability(
@@ -136,6 +144,8 @@ def _bootstrap() -> None:
             supports_ticker_snapshot=True,
             supports_spread_snapshot=True,
             supports_volume_snapshot=True,
+            supports_orderbook_snapshot=True,
+            supports_orderbook_levels=20,
             supports_live_stream=False,
             funding_interval_mode="fixed",
             requires_auth=False,
@@ -147,7 +157,7 @@ def _bootstrap() -> None:
                 "the market-metrics snapshot. OI history via "
                 "/v5/market/open-interest?intervalTime=1h. Funding history "
                 "still does not carry point-in-time mark/OI, so older rows "
-                "remain placeholders."
+                "remain placeholders. Orderbook snapshot via /v5/market/orderbook."
             ),
         ),
         ConnectorCapability(
@@ -163,6 +173,8 @@ def _bootstrap() -> None:
             supports_ticker_snapshot=True,
             supports_spread_snapshot=False,
             supports_volume_snapshot=True,
+            supports_orderbook_snapshot=True,
+            supports_orderbook_levels=20,
             supports_live_stream=False,
             funding_interval_mode="variable",
             requires_auth=False,
@@ -172,7 +184,8 @@ def _bootstrap() -> None:
                 "carries markPrice on every row. Tickers expose quoteVol + "
                 "lastPrice; current funding_rate gives fundingInterval + "
                 "nextFundingTime. No public open-interest, index-price or "
-                "level-1 book endpoints -> OI / index / spread stay placeholders."
+                "spread history endpoints -> OI / index stay placeholders. "
+                "Orderbook snapshot via /api/v1/futures/market/depth."
             ),
         ),
         ConnectorCapability(

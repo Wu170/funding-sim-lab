@@ -426,3 +426,113 @@ def backfill_open_interest(
         "completeness_gain": updated,
         "alignment_tolerance_seconds": int(alignment_tolerance_seconds),
     }
+
+
+def snapshot_orderbook_depth(
+    db_url: str,
+    exchange: str,
+    symbols: list[str],
+    levels: int = 10,
+    connector: ExchangeConnector | None = None,
+) -> dict:
+    """Fetch a current L2 depth snapshot, persist to raw_orderbook_snapshots,
+    and return a summary dict.
+
+    Parameters
+    ----------
+    levels:
+        Number of price levels per side to request.
+
+    Returns
+    -------
+    dict with keys:
+        exchange, symbols_requested, snapshots_fetched, rows_inserted,
+        status, per_symbol (list of aggregated depth stats)
+    """
+    init_db(db_url)
+    conn = connector if connector is not None else get_connector(exchange)
+    cap = get_capability(conn.exchange_name)
+
+    if cap is not None and not cap.supports_orderbook_snapshot:
+        return {
+            "exchange": conn.exchange_name,
+            "status": "unsupported",
+            "message": f"{conn.exchange_name} does not advertise orderbook snapshots",
+            "symbols_requested": symbols,
+            "snapshots_fetched": 0,
+            "rows_inserted": 0,
+            "per_symbol": [],
+        }
+
+    try:
+        snapshots = conn.fetch_orderbook_snapshot(symbols, levels=levels)
+    except NotImplementedError as exc:
+        return {
+            "exchange": conn.exchange_name,
+            "status": "unsupported",
+            "message": str(exc),
+            "symbols_requested": symbols,
+            "snapshots_fetched": 0,
+            "rows_inserted": 0,
+            "per_symbol": [],
+        }
+    except Exception as exc:
+        return {
+            "exchange": conn.exchange_name,
+            "status": "error",
+            "message": str(exc),
+            "symbols_requested": symbols,
+            "snapshots_fetched": 0,
+            "rows_inserted": 0,
+            "per_symbol": [],
+        }
+
+    from funding_sim_lab.storage.repository import (
+        fetch_latest_orderbook_snapshots,
+        insert_orderbook_snapshots,
+    )
+
+    rows_inserted = insert_orderbook_snapshots(db_url, snapshots)
+
+    per_symbol = []
+    for snap in snapshots:
+        bids = snap.bids
+        asks = snap.asks
+        best_bid = bids[0][0] if bids else None
+        best_ask = asks[0][0] if asks else None
+        spread_bps: float | None = None
+        if best_bid and best_ask and best_bid > 0:
+            mid = (best_bid + best_ask) / 2.0
+            spread_bps = round((best_ask - best_bid) / mid * 10_000, 4)
+
+        def _notional(levels_list, n):
+            if not levels_list:
+                return None
+            total = sum(p * q for p, q in levels_list[:n])
+            return round(total, 2)
+
+        per_symbol.append({
+            "venue_symbol": snap.venue_symbol,
+            "ts": snap.ts,
+            "best_bid": best_bid,
+            "best_ask": best_ask,
+            "spread_bps": spread_bps,
+            "bid_levels": len(bids),
+            "ask_levels": len(asks),
+            "bid_depth_notional_1": _notional(bids, 1),
+            "ask_depth_notional_1": _notional(asks, 1),
+            "bid_depth_notional_5": _notional(bids, 5),
+            "ask_depth_notional_5": _notional(asks, 5),
+            "bid_depth_notional_10": _notional(bids, 10),
+            "ask_depth_notional_10": _notional(asks, 10),
+        })
+
+    return {
+        "exchange": conn.exchange_name,
+        "status": "ok",
+        "levels_requested": levels,
+        "symbols_requested": symbols,
+        "snapshots_fetched": len(snapshots),
+        "rows_inserted": rows_inserted,
+        "per_symbol": per_symbol,
+    }

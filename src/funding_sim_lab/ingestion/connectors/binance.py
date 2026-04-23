@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint, RawOrderbookSnapshot
 
 
 def _to_float(value: Any) -> float | None:
@@ -269,4 +269,42 @@ class BinanceReferenceConnector(HttpConnectorTemplate):
                         raw_payload=dict(row),
                     )
                 )
+        return out
+
+    # ---- orderbook snapshot -----------------------------------------------
+
+    def fetch_orderbook_snapshot(
+        self,
+        symbols: list[str],
+        levels: int = 10,
+    ) -> list[RawOrderbookSnapshot]:
+        """Fetch current L2 depth via /fapi/v1/depth.
+
+        Binance USDT-M supports limit ∈ {5, 10, 20, 50, 100, 500, 1000}.
+        We use the smallest bucket that covers ``levels``.
+        """
+        if not symbols:
+            return []
+        # Map requested depth to the nearest supported bucket
+        _buckets = [5, 10, 20, 50, 100, 500, 1000]
+        bucket = next((b for b in _buckets if b >= levels), 1000)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[RawOrderbookSnapshot] = []
+        for sym in (s.upper() for s in symbols):
+            raw = self._safe_get("/fapi/v1/depth", {"symbol": sym, "limit": bucket})
+            if not isinstance(raw, dict):
+                continue
+            bids = [[float(p), float(q)] for p, q in raw.get("bids", [])[:levels]]
+            asks = [[float(p), float(q)] for p, q in raw.get("asks", [])[:levels]]
+            out.append(
+                RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    bids=bids,
+                    asks=asks,
+                    levels_requested=levels,
+                    raw_payload={"lastUpdateId": raw.get("lastUpdateId")},
+                )
+            )
         return out

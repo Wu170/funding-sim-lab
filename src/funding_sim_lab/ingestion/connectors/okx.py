@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint, RawOrderbookSnapshot
 
 
 def _to_float(value: Any) -> float | None:
@@ -388,4 +388,45 @@ class OkxReferenceConnector(HttpConnectorTemplate):
                     )
                 )
                 taken += 1
+        return out
+
+    # ---- orderbook snapshot -----------------------------------------------
+
+    def fetch_orderbook_snapshot(
+        self,
+        symbols: list[str],
+        levels: int = 10,
+    ) -> list[RawOrderbookSnapshot]:
+        """Fetch current L2 depth via /api/v5/market/books.
+
+        OKX supports sz (number of levels) 1–400. The returned ``instId``
+        uses OKX's native dash notation (e.g. BTC-USDT-SWAP).
+        """
+        if not symbols:
+            return []
+        sz = max(1, min(int(levels), 400))
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[RawOrderbookSnapshot] = []
+        for sym in symbols:
+            inst_id = self._resolve_venue_symbol(sym.upper())
+            raw = self._safe_get("/api/v5/market/books", {"instId": inst_id, "sz": sz})
+            if not isinstance(raw, dict):
+                continue
+            data_list = raw.get("data", [])
+            if not data_list:
+                continue
+            book = data_list[0]
+            bids = [[float(p), float(q)] for p, q, *_ in book.get("bids", [])[:levels]]
+            asks = [[float(p), float(q)] for p, q, *_ in book.get("asks", [])[:levels]]
+            out.append(
+                RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=inst_id,
+                    ts=now_iso,
+                    bids=bids,
+                    asks=asks,
+                    levels_requested=levels,
+                    raw_payload={"ts": book.get("ts")},
+                )
+            )
         return out

@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOrderbookSnapshot, RawOrderbookSnapshot
 
 
 def _to_float(value: Any) -> float | None:
@@ -309,6 +309,53 @@ class BitunixReferenceConnector(HttpConnectorTemplate):
                         "ticker": dict(t),
                         "funding_rate": dict(info) if info else {},
                     },
+                )
+            )
+        return out
+
+    # ---- orderbook snapshot -----------------------------------------------
+
+    def _safe_get(self, path: str, params: dict | None = None) -> Any:
+        try:
+            return self._http_get(path, params)
+        except Exception:
+            return None
+
+    def fetch_orderbook_snapshot(
+        self,
+        symbols: list[str],
+        levels: int = 10,
+    ) -> list[RawOrderbookSnapshot]:
+        """Fetch current L2 depth via /api/v1/futures/market/depth.
+
+        Bitunix depth endpoint accepts ``symbol`` and ``limit`` (number
+        of levels per side). Response has ``data.bids`` / ``data.asks``
+        as [[price, qty], ...] lists.
+        """
+        if not symbols:
+            return []
+        limit = max(1, min(int(levels), 50))
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[RawOrderbookSnapshot] = []
+        for sym in (s.upper() for s in symbols):
+            raw = self._safe_get(
+                "/api/v1/futures/market/depth",
+                {"symbol": sym, "limit": limit},
+            )
+            if not isinstance(raw, dict):
+                continue
+            data = raw.get("data") or {}
+            bids = [[float(p), float(q)] for p, q in data.get("bids", [])[:levels]]
+            asks = [[float(p), float(q)] for p, q in data.get("asks", [])[:levels]]
+            out.append(
+                RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    bids=bids,
+                    asks=asks,
+                    levels_requested=levels,
+                    raw_payload={"ts": data.get("ts")},
                 )
             )
         return out

@@ -17,6 +17,7 @@ from funding_sim_lab.storage.schema import (
     MarketSnapshotRow,
     RawFundingEventRow,
     RawOpenInterestEventRow,
+    RawOrderbookSnapshotRow,
     SymbolUniverseRow,
     TrainingSampleRow,
 )
@@ -963,6 +964,125 @@ def insert_coverage_report(db_url: str, report: dict) -> int:
         session.add(row)
         session.commit()
         return int(row.id)
+
+
+# ---------- orderbook snapshot helpers ----------
+
+
+def _depth_notional(levels: list[list[float]], top_n: int) -> float | None:
+    """Cumulative notional (price * qty) across the first ``top_n`` levels."""
+    if not levels:
+        return None
+    total = 0.0
+    for price, qty in levels[:top_n]:
+        total += price * qty
+    return round(total, 4)
+
+
+def _spread_bps(bids: list[list[float]], asks: list[list[float]]) -> float | None:
+    if not bids or not asks:
+        return None
+    best_bid = bids[0][0]
+    best_ask = asks[0][0]
+    if best_bid <= 0 or best_ask < best_bid:
+        return None
+    mid = (best_bid + best_ask) / 2.0
+    return round((best_ask - best_bid) / mid * 10_000, 4) if mid > 0 else None
+
+
+def insert_orderbook_snapshots(
+    db_url: str,
+    snapshots: list,  # list[RawOrderbookSnapshot]
+    canonical_symbol_map: dict[str, str] | None = None,
+) -> int:
+    """Persist a list of RawOrderbookSnapshot to raw_orderbook_snapshots.
+
+    Returns the number of rows newly inserted (duplicates are ignored via
+    the unique constraint on exchange+venue_symbol+ts).
+    """
+    from funding_sim_lab.storage.schema import init_db
+    init_db(db_url)
+    engine = _engine(db_url)
+    rows: list[dict] = []
+    for snap in snapshots:
+        bids = snap.bids
+        asks = snap.asks
+        best_bid = bids[0][0] if bids else None
+        best_ask = asks[0][0] if asks else None
+        canonical = None
+        if canonical_symbol_map:
+            canonical = canonical_symbol_map.get(snap.venue_symbol)
+        rows.append({
+            "ts": snap.ts,
+            "exchange": snap.exchange,
+            "venue_symbol": snap.venue_symbol,
+            "canonical_symbol": canonical,
+            "levels_requested": snap.levels_requested,
+            "bids_json": json.dumps(bids),
+            "asks_json": json.dumps(asks),
+            "best_bid": best_bid,
+            "best_ask": best_ask,
+            "spread_bps": _spread_bps(bids, asks),
+            "bid_depth_notional_1": _depth_notional(bids, 1),
+            "ask_depth_notional_1": _depth_notional(asks, 1),
+            "bid_depth_notional_5": _depth_notional(bids, 5),
+            "ask_depth_notional_5": _depth_notional(asks, 5),
+            "bid_depth_notional_10": _depth_notional(bids, 10),
+            "ask_depth_notional_10": _depth_notional(asks, 10),
+            "raw_payload_json": json.dumps(snap.raw_payload),
+        })
+    if not rows:
+        return 0
+    with Session(engine) as session:
+        inserted = _insert_ignore(session, RawOrderbookSnapshotRow, rows)
+        session.commit()
+    return inserted
+
+
+def fetch_latest_orderbook_snapshots(
+    db_url: str,
+    exchange: str | None = None,
+    canonical_symbol: str | None = None,
+    venue_symbol: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    """Return the most recent orderbook snapshots, optionally filtered."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(RawOrderbookSnapshotRow)
+            .order_by(RawOrderbookSnapshotRow.ts.desc())
+        )
+        if exchange:
+            stmt = stmt.where(RawOrderbookSnapshotRow.exchange == exchange)
+        if canonical_symbol:
+            stmt = stmt.where(RawOrderbookSnapshotRow.canonical_symbol == canonical_symbol)
+        if venue_symbol:
+            stmt = stmt.where(RawOrderbookSnapshotRow.venue_symbol == venue_symbol)
+        stmt = stmt.limit(limit)
+        rows = session.execute(stmt).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "ts": r.ts,
+            "exchange": r.exchange,
+            "venue_symbol": r.venue_symbol,
+            "canonical_symbol": r.canonical_symbol,
+            "levels_requested": r.levels_requested,
+            "best_bid": r.best_bid,
+            "best_ask": r.best_ask,
+            "spread_bps": r.spread_bps,
+            "bid_depth_notional_1": r.bid_depth_notional_1,
+            "ask_depth_notional_1": r.ask_depth_notional_1,
+            "bid_depth_notional_5": r.bid_depth_notional_5,
+            "ask_depth_notional_5": r.ask_depth_notional_5,
+            "bid_depth_notional_10": r.bid_depth_notional_10,
+            "ask_depth_notional_10": r.ask_depth_notional_10,
+            "bids_json": r.bids_json,
+            "asks_json": r.asks_json,
+        }
+        for r in rows
+    ]
 
 
 # ---------- tail opportunity helpers ----------
