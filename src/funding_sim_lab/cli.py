@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Optional
 
 import typer
@@ -32,7 +33,10 @@ from funding_sim_lab.storage.repository import (
     fetch_ingestion_runs,
     fetch_instruments,
     fetch_market_snapshots,
+    fetch_opportunity_snapshots,
     fetch_training_samples,
+    insert_opportunity_snapshots,
+    opportunity_report,
     training_quality_report,
 )
 from funding_sim_lab.training import build_training_samples
@@ -961,6 +965,121 @@ def evaluate_shortlist_depth_cmd(
         output["errors"] = errors
 
     typer.echo(json.dumps(output, ensure_ascii=False, indent=2))
+
+
+@app.command("monitor-shortlist")
+def monitor_shortlist_cmd(
+    symbols: list[str] = typer.Option(
+        ["WIFUSDT", "DOTUSDT", "0GUSDT"], "--symbols", help="Symbols to monitor"
+    ),
+    pairs: list[str] = typer.Option(
+        ["bybit:bitunix", "binance:bitunix", "okx:bitunix"],
+        "--pairs",
+        help="Exchange pairs as long:short",
+    ),
+    notional: float = typer.Option(5000.0, "--notional", help="Target notional per trade"),
+    levels: int = typer.Option(15, "--levels", help="Orderbook depth levels"),
+    iterations: int = typer.Option(20, "--iterations", help="Number of poll iterations"),
+    sleep_seconds: int = typer.Option(30, "--sleep-seconds", help="Seconds between iterations"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Poll shortlist symbols for depth+funding opportunities N times."""
+    from funding_sim_lab.monitor.shortlist import run_monitor_iteration
+    import uuid as _uuid
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    run_id = str(_uuid.uuid4())
+    sym_list = [s.upper() for s in symbols]
+    pair_list = [tuple(p.split(":", 1)) for p in pairs]
+
+    typer.echo(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "symbols": sym_list,
+                "pairs": pairs,
+                "iterations": iterations,
+                "sleep_seconds": sleep_seconds,
+            },
+            indent=2,
+        )
+    )
+
+    for i in range(iterations):
+        result = run_monitor_iteration(
+            db_url=_db_url,
+            symbols=sym_list,
+            pairs=pair_list,
+            notional=notional,
+            levels=levels,
+            run_id=run_id,
+        )
+        summary = {
+            "iteration": i + 1,
+            "ts": result["ts"],
+            "combos_evaluated": result["combos_evaluated"],
+            "combos_feasible": result["combos_feasible"],
+            "tier_a": result["tier_a"],
+            "tier_b": result["tier_b"],
+            "tier_c": result["tier_c"],
+            "top_opportunity": result["top_opportunity"],
+        }
+        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+        if i < iterations - 1:
+            time.sleep(sleep_seconds)
+
+    typer.echo(json.dumps({"status": "done", "run_id": run_id}))
+
+
+@app.command("show-opportunity-snapshots")
+def show_opportunity_snapshots_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol", help="Filter by canonical symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="Filter by 'long:short' pair"),
+    only_feasible: bool = typer.Option(False, "--only-feasible", help="Show only feasible rows"),
+    limit: int = typer.Option(50, "--limit", help="Max rows to return"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Display stored opportunity snapshots."""
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    from funding_sim_lab.storage.schema import init_db
+    init_db(_db_url)
+
+    rows = fetch_opportunity_snapshots(
+        _db_url,
+        symbol=symbol,
+        pair=pair,
+        only_feasible=only_feasible,
+        limit=limit,
+    )
+    output = {
+        "count": len(rows),
+        "filters": {
+            "symbol": symbol,
+            "pair": pair,
+            "only_feasible": only_feasible,
+        },
+        "snapshots": rows,
+    }
+    typer.echo(json.dumps(output, ensure_ascii=False, indent=2))
+
+
+@app.command("opportunity-report")
+def opportunity_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol", help="Filter by symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="Filter by 'long:short' pair"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Aggregate quality report across all stored opportunity snapshots."""
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    from funding_sim_lab.storage.schema import init_db
+    init_db(_db_url)
+
+    report = opportunity_report(_db_url, symbol=symbol, pair=pair)
+    typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

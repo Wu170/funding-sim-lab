@@ -1338,3 +1338,189 @@ def build_shortlist(
         "top_symbol_pairs": sym_pairs,
     }
 
+
+# ---------- opportunity snapshots ----------
+
+from funding_sim_lab.storage.schema import OpportunitySnapshotRow
+
+
+def insert_opportunity_snapshots(db_url: str, rows: list[dict]) -> int:
+    """Insert opportunity snapshot rows.  No dedup key — every poll-cycle row
+    is kept as a distinct time series point."""
+    if not rows:
+        return 0
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        for row in rows:
+            session.add(OpportunitySnapshotRow(**row))
+        session.commit()
+        return len(rows)
+
+
+def fetch_opportunity_snapshots(
+    db_url: str,
+    symbol: str | None = None,
+    long_exchange: str | None = None,
+    short_exchange: str | None = None,
+    pair: str | None = None,         # "bybit:bitunix" shorthand
+    only_feasible: bool = False,
+    limit: int = 100,
+) -> list[dict]:
+    """Return recent opportunity snapshot rows, newest-first."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(OpportunitySnapshotRow).order_by(
+            OpportunitySnapshotRow.ts.desc(), OpportunitySnapshotRow.id.desc()
+        )
+        if symbol:
+            stmt = stmt.where(OpportunitySnapshotRow.canonical_symbol == symbol.upper())
+        if pair:
+            lo, sh = pair.split(":", 1)
+            stmt = stmt.where(OpportunitySnapshotRow.long_exchange == lo.lower())
+            stmt = stmt.where(OpportunitySnapshotRow.short_exchange == sh.lower())
+        else:
+            if long_exchange:
+                stmt = stmt.where(OpportunitySnapshotRow.long_exchange == long_exchange.lower())
+            if short_exchange:
+                stmt = stmt.where(OpportunitySnapshotRow.short_exchange == short_exchange.lower())
+        if only_feasible:
+            stmt = stmt.where(OpportunitySnapshotRow.depth_feasible.is_(True))
+        stmt = stmt.limit(limit)
+        rows = session.execute(stmt).scalars().all()
+    return [_opp_row_to_dict(r) for r in rows]
+
+
+def _opp_row_to_dict(r: OpportunitySnapshotRow) -> dict:
+    return {
+        "id": r.id,
+        "ts": r.ts,
+        "run_id": r.run_id,
+        "canonical_symbol": r.canonical_symbol,
+        "long_exchange": r.long_exchange,
+        "short_exchange": r.short_exchange,
+        "funding_edge_bps": r.funding_edge_bps,
+        "historical_p99_label_net_pnl_2c": r.historical_p99_label_net_pnl_2c,
+        "depth_feasible": bool(r.depth_feasible),
+        "depth_adjusted_pnl_bps": r.depth_adjusted_pnl_bps,
+        "total_entry_cost_bps": r.total_entry_cost_bps,
+        "notional": r.notional,
+        "long_levels_consumed": r.long_levels_consumed,
+        "short_levels_consumed": r.short_levels_consumed,
+        "long_depth_top5_notional": r.long_depth_top5_notional,
+        "short_depth_top5_notional": r.short_depth_top5_notional,
+        "infeasibility_reason": r.infeasibility_reason,
+        "quality_tier": r.quality_tier,
+        "raw_context_json": r.raw_context_json,
+    }
+
+
+def opportunity_report(
+    db_url: str,
+    symbol: str | None = None,
+    pair: str | None = None,
+) -> dict:
+    """Aggregate statistics over opportunity_snapshots.
+
+    Returns per (symbol, long_exchange, short_exchange) group:
+    - total_snapshots
+    - feasible_count
+    - feasible_rate
+    - tier_a_count / tier_b_count / tier_c_count
+    - best_depth_adjusted_pnl_bps
+    - median / p95 / p99 depth_adjusted_pnl_bps (feasible only)
+    - max_consecutive_feasible
+    - max_consecutive_pnl_positive (depth_adjusted_pnl_bps > 0)
+    - max_consecutive_pnl_b (depth_adjusted_pnl_bps > 25)
+    """
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(OpportunitySnapshotRow).order_by(
+            OpportunitySnapshotRow.canonical_symbol,
+            OpportunitySnapshotRow.long_exchange,
+            OpportunitySnapshotRow.short_exchange,
+            OpportunitySnapshotRow.ts,
+        )
+        if symbol:
+            stmt = stmt.where(OpportunitySnapshotRow.canonical_symbol == symbol.upper())
+        if pair:
+            lo, sh = pair.split(":", 1)
+            stmt = stmt.where(OpportunitySnapshotRow.long_exchange == lo.lower())
+            stmt = stmt.where(OpportunitySnapshotRow.short_exchange == sh.lower())
+        rows = session.execute(stmt).scalars().all()
+
+    # Group into (symbol, long_ex, short_ex) → list[row]
+    groups: dict[tuple[str, str, str], list] = {}
+    for r in rows:
+        key = (r.canonical_symbol, r.long_exchange, r.short_exchange)
+        groups.setdefault(key, []).append(r)
+
+    def _pct(vals: list[float], p: float) -> float | None:
+        if not vals:
+            return None
+        s = sorted(vals)
+        idx = (p / 100) * (len(s) - 1)
+        lo = int(idx)
+        hi = min(lo + 1, len(s) - 1)
+        return round(s[lo] + (idx - lo) * (s[hi] - s[lo]), 4)
+
+    def _max_consecutive(flags: list[bool]) -> int:
+        best = cur = 0
+        for f in flags:
+            cur = cur + 1 if f else 0
+            best = max(best, cur)
+        return best
+
+    summary = []
+    for (sym, le, se), grp in groups.items():
+        total = len(grp)
+        feasible = [r for r in grp if r.depth_feasible]
+        feasible_count = len(feasible)
+        tier_a = sum(1 for r in grp if r.quality_tier == "A")
+        tier_b = sum(1 for r in grp if r.quality_tier == "B")
+        tier_c = sum(1 for r in grp if r.quality_tier == "C")
+        pnl_vals_feasible = [
+            float(r.depth_adjusted_pnl_bps)
+            for r in feasible
+            if r.depth_adjusted_pnl_bps is not None
+        ]
+        best_pnl = round(max(pnl_vals_feasible), 4) if pnl_vals_feasible else None
+        feasible_flags = [r.depth_feasible for r in grp]
+        positive_flags = [
+            (r.depth_adjusted_pnl_bps or 0) > 0 for r in grp
+        ]
+        tier_b_flags = [
+            (r.depth_adjusted_pnl_bps or 0) > 25 for r in grp
+        ]
+        tier_a_flags = [
+            (r.depth_adjusted_pnl_bps or 0) >= 100 for r in grp
+        ]
+        summary.append({
+            "canonical_symbol": sym,
+            "long_exchange": le,
+            "short_exchange": se,
+            "total_snapshots": total,
+            "feasible_count": feasible_count,
+            "feasible_rate": round(feasible_count / total, 4) if total else 0.0,
+            "tier_a_count": tier_a,
+            "tier_b_count": tier_b,
+            "tier_c_count": tier_c,
+            "best_depth_adjusted_pnl_bps": best_pnl,
+            "median_pnl_bps": _pct(pnl_vals_feasible, 50),
+            "p95_pnl_bps": _pct(pnl_vals_feasible, 95),
+            "p99_pnl_bps": _pct(pnl_vals_feasible, 99),
+            "max_consecutive_feasible": _max_consecutive(feasible_flags),
+            "max_consecutive_pnl_positive": _max_consecutive(positive_flags),
+            "max_consecutive_pnl_tier_b": _max_consecutive(tier_b_flags),
+            "max_consecutive_pnl_tier_a": _max_consecutive(tier_a_flags),
+        })
+
+    # Sort by tier_a_count desc, then tier_b_count, then feasible_rate
+    summary.sort(key=lambda r: (r["tier_a_count"], r["tier_b_count"], r["feasible_rate"]), reverse=True)
+    total_rows = sum(r["total_snapshots"] for r in summary)
+    total_feasible = sum(r["feasible_count"] for r in summary)
+    return {
+        "total_snapshots": total_rows,
+        "total_feasible": total_feasible,
+        "by_combo": summary,
+    }
+

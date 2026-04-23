@@ -374,7 +374,55 @@ def _migrate_orderbook_columns(engine) -> None:
                 pass  # column already exists
 
 
+class OpportunitySnapshotRow(Base):
+    """One opportunity snapshot written by ``monitor-shortlist``.
+
+    Each row represents a single evaluation of a (symbol, long_exchange,
+    short_exchange) triple at a point in time.  The quality_tier field
+    summarises whether the opportunity met Tier A / B / C / none thresholds.
+    """
+
+    __tablename__ = "opportunity_snapshots"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ts = Column(String, index=True, nullable=False)
+    run_id = Column(String, index=True, nullable=False)
+    canonical_symbol = Column(String, index=True, nullable=False)
+    long_exchange = Column(String, index=True, nullable=False)
+    short_exchange = Column(String, index=True, nullable=False)
+
+    # Funding edge from historical tail stats
+    funding_edge_bps = Column(Float, nullable=True)
+    historical_p99_label_net_pnl_2c = Column(Float, nullable=True)
+
+    # Depth evaluation
+    depth_feasible = Column(Boolean, nullable=False, default=False)
+    depth_adjusted_pnl_bps = Column(Float, nullable=True)
+    total_entry_cost_bps = Column(Float, nullable=True)
+    notional = Column(Float, nullable=False, default=5000.0)
+    long_levels_consumed = Column(Integer, nullable=True)
+    short_levels_consumed = Column(Integer, nullable=True)
+    long_depth_top5_notional = Column(Float, nullable=True)
+    short_depth_top5_notional = Column(Float, nullable=True)
+    infeasibility_reason = Column(String, nullable=True)
+
+    # Quality classification
+    quality_tier = Column(String, nullable=False, default="none")  # A / B / C / none
+
+    # Full depth_evaluation dict for reprocessing
+    raw_context_json = Column(Text, nullable=False, default="{}")
+
+
+def _migrate_opportunity_table(engine) -> None:
+    """Create opportunity_snapshots if it does not yet exist.
+
+    ``create_all`` with ``checkfirst=True`` is used so repeated calls are safe.
+    """
+    OpportunitySnapshotRow.__table__.create(bind=engine, checkfirst=True)
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)
     _migrate_orderbook_columns(engine)
+    _migrate_opportunity_table(engine)
