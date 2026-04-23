@@ -111,20 +111,33 @@ def count_market_data() -> None:
     )
 
 
-@app.command("backfill-funding")
+@app.command(
+    "backfill-funding",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": False},
+)
 def backfill_funding_cmd(
+    ctx: typer.Context,
     exchange: str = typer.Option(..., "--exchange"),
     symbols: list[str] = typer.Option(..., "--symbols"),
     limit: int = typer.Option(100, "--limit"),
 ) -> None:
     """Backfill funding history for any registered connector.
 
-    Stub connectors return status=stub with a clear message.
+    ``--symbols`` accepts one or more symbols. You may pass them as repeated
+    flags (``--symbols BTCUSDT --symbols ETHUSDT``), comma-separated
+    (``--symbols BTCUSDT,ETHUSDT``), or space-separated after a single flag
+    (``--symbols BTCUSDT ETHUSDT``).
+    Stub connectors return status=unsupported with a clear message.
     """
+    collected: list[str] = []
+    for raw in list(symbols) + list(ctx.args):
+        for part in str(raw).replace(",", " ").split():
+            if part:
+                collected.append(part)
     db_url = load_settings().app.db_url
     try:
         result = _backfill_funding(
-            db_url=db_url, exchange=exchange, symbols=list(symbols), limit=limit
+            db_url=db_url, exchange=exchange, symbols=collected, limit=limit
         )
     except KeyError as exc:
         result = {"status": "error", "message": str(exc)}
