@@ -7,6 +7,8 @@ from funding_sim_lab.ingestion import backfill_funding as _backfill_funding
 from funding_sim_lab.ingestion import list_connectors as _list_connectors
 from funding_sim_lab.ingestion import seed_mock_market_data
 from funding_sim_lab.ingestion.capabilities import list_capabilities
+from funding_sim_lab.modeling.train import evaluate_baseline as _evaluate_baseline
+from funding_sim_lab.modeling.train import train_baseline as _train_baseline
 from funding_sim_lab.pipelines.rollout import run_demo_rollout
 from funding_sim_lab.settings import load_settings
 from funding_sim_lab.storage.repository import (
@@ -234,6 +236,96 @@ def training_quality_report_cmd() -> None:
     typer.echo(
         json.dumps(training_quality_report(db_url), ensure_ascii=False, indent=2)
     )
+
+
+@app.command("train-baseline")
+def train_baseline_cmd(
+    target: str = typer.Option(
+        "label_positive_2_cycles", "--target",
+        help="Classification target column on training_samples.",
+    ),
+    model: str = typer.Option(
+        "logistic", "--model", help="logistic | hgbt"
+    ),
+    min_quality_score: Optional[float] = typer.Option(None, "--min-quality-score"),
+    quality_bucket: Optional[str] = typer.Option(
+        None, "--quality-bucket", help="high | medium | low"
+    ),
+    real_real_only: bool = typer.Option(False, "--real-real-only"),
+    use_sample_weight: bool = typer.Option(
+        True, "--use-sample-weight/--no-use-sample-weight",
+        help="Use pair_quality_score as sample_weight during fit.",
+    ),
+    test_fraction: float = typer.Option(0.2, "--test-fraction"),
+) -> None:
+    """Train a baseline classifier on training_samples and save artifacts."""
+    db_url = load_settings().app.db_url
+    result = _train_baseline(
+        db_url=db_url,
+        target=target,
+        model_kind=model,
+        min_quality_score=min_quality_score,
+        quality_bucket=quality_bucket,
+        real_real_only=real_real_only,
+        use_sample_weight=use_sample_weight,
+        test_fraction=test_fraction,
+    )
+    typer.echo(json.dumps(result.summary, ensure_ascii=False, indent=2))
+
+
+@app.command("evaluate-baseline")
+def evaluate_baseline_cmd(
+    model_path: Optional[str] = typer.Option(
+        None, "--model-path",
+        help="Path to a saved .joblib bundle. Defaults to artifacts/models/latest.joblib.",
+    ),
+    min_quality_score: Optional[float] = typer.Option(None, "--min-quality-score"),
+    quality_bucket: Optional[str] = typer.Option(None, "--quality-bucket"),
+    real_real_only: bool = typer.Option(False, "--real-real-only"),
+    test_fraction: float = typer.Option(0.2, "--test-fraction"),
+) -> None:
+    """Re-evaluate the latest (or a given) baseline model on the holdout split."""
+    db_url = load_settings().app.db_url
+    result = _evaluate_baseline(
+        db_url=db_url,
+        model_path=model_path,
+        min_quality_score=min_quality_score,
+        quality_bucket=quality_bucket,
+        real_real_only=real_real_only,
+        test_fraction=test_fraction,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("compare-baselines")
+def compare_baselines_cmd(
+    target: str = typer.Option("label_positive_2_cycles", "--target"),
+    model: str = typer.Option("logistic", "--model"),
+) -> None:
+    """Train three baselines (all real / quality>=0.25 / bucket=high) and compare."""
+    db_url = load_settings().app.db_url
+    configs = [
+        {"name": "A_real_only", "real_real_only": True,
+         "min_quality_score": None, "quality_bucket": None},
+        {"name": "B_mid_plus_quality", "real_real_only": True,
+         "min_quality_score": 0.25, "quality_bucket": None},
+        {"name": "C_high_bucket", "real_real_only": True,
+         "min_quality_score": None, "quality_bucket": "high"},
+    ]
+    runs = []
+    for cfg in configs:
+        try:
+            r = _train_baseline(
+                db_url=db_url, target=target, model_kind=model,
+                min_quality_score=cfg["min_quality_score"],
+                quality_bucket=cfg["quality_bucket"],
+                real_real_only=cfg["real_real_only"],
+                use_sample_weight=True,
+            )
+            runs.append({"config": cfg["name"], "summary": r.summary})
+        except Exception as exc:  # noqa: BLE001  (report-and-continue)
+            runs.append({"config": cfg["name"], "error": str(exc)})
+    typer.echo(json.dumps({"runs": runs}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

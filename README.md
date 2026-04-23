@@ -167,6 +167,42 @@ funding-sim-lab training-quality-report
 
 `training-quality-report` 输出总数、high/medium/low 数量、每种 (long, short) pair 的平均质量、每个交易所在 long+short 两侧的平均质量排名，以及 real_real / mark_both / volume_both / open_interest_both / spread_both 计数。
 
+## 训练一版 baseline 并评估 top-k 真实收益
+
+`modeling/` 模块里封装了最小可运行的 baseline 训练流水线。它从 `training_samples` 读取特征、按时间顺序切 80/20、用 `pair_quality_score` 作 `sample_weight`、训练 `LogisticRegression` 或 `HistGradientBoostingClassifier`，然后不仅输出 ROC/PR/accuracy，还会把样本按预测分数降序排序、看 **top-10 / 20 / 50** 的真实 `label_net_pnl_2_cycles` 平均值、正收益比例和分类命中率（这才是实际下单关心的指标）。
+
+### 目标
+
+- 默认分类目标：`label_positive_2_cycles`（PnL > 0）。**注意**：真实数据里 funding edge 经常打不过 8 bps 的 round-trip 费用，这个标签会全 0，baseline 没法训，这是真实的交易事实。
+- 推荐目标：`label_pnl_above_median_2_cycles` — 在运行时把当前样本池按 `label_net_pnl_2_cycles` 的中位数切成两半（50/50 二分类）。这是个**相对排名**任务，正是 top-k 下单要解决的核心问题，能在真实数据上训练出有用的模型。
+- 其它可选：`label_positive_{1,3,4}_cycle(s)` 和同名 median-split 版本。
+
+### 命令
+
+```bash
+# 默认：logistic 回归 + sample_weight = pair_quality_score
+funding-sim-lab train-baseline --target label_pnl_above_median_2_cycles --real-real-only
+# 质量过滤（mid+）
+funding-sim-lab train-baseline --target label_pnl_above_median_2_cycles --real-real-only --min-quality-score 0.25
+# HGBT
+funding-sim-lab train-baseline --target label_pnl_above_median_2_cycles --model hgbt --real-real-only
+# 关掉 sample_weight 对照
+funding-sim-lab train-baseline --target label_pnl_above_median_2_cycles --real-real-only --no-use-sample-weight
+
+# 在 holdout 上用最新模型重新评估
+funding-sim-lab evaluate-baseline
+
+# 一次跑 A/B/C 三种过滤下的对照实验
+funding-sim-lab compare-baselines --target label_pnl_above_median_2_cycles
+```
+
+产物写到 `artifacts/models/` 下，文件命名是 `{target}__{model}__{utc_ts}.joblib/.json`，同时维护 `latest.joblib` / `latest.json` 方便 `evaluate-baseline` 默认读取。
+
+### 评估输出
+
+- **ML 指标**：ROC AUC / PR AUC / accuracy / precision / recall / positive_rate
+- **交易端指标**：对每个 `k ∈ {10, 20, 50}`，按预测分数排序的 top-k 样本的 `avg_pnl` / `sum_pnl` / `positive_pnl_fraction` / `classification_hit_rate`。这才是"如果我实际只对模型最看好的 k 条下单，能不能赚"的直接度量。
+
 ### 简化假设
 
 - 单笔 notional = 10,000

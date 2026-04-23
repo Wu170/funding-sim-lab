@@ -1,0 +1,78 @@
+{
+  "train_version": "baseline_v1",
+  "target": "label_pnl_above_median_2_cycles",
+  "model_kind": "logistic",
+  "feature_columns": [
+    "funding_rate_long",
+    "funding_rate_short",
+    "funding_edge",
+    "funding_edge_bps",
+    "premium_long",
+    "premium_short",
+    "premium_diff",
+    "mark_price_long",
+    "mark_price_short",
+    "index_price_long",
+    "index_price_short",
+    "spread_cost_bps_est",
+    "volume_24h_long",
+    "volume_24h_short",
+    "open_interest_long",
+    "open_interest_short",
+    "funding_interval_hours_long",
+    "funding_interval_hours_short"
+  ],
+  "filters": {
+    "min_quality_score": null,
+    "quality_bucket": null,
+    "real_real_only": true
+  },
+  "use_sample_weight": true,
+  "n_total": 432,
+  "n_train": 345,
+  "n_test": 87,
+  "train_positive_rate": 0.5014,
+  "test_positive_rate": 0.4943,
+  "train_weight_sum": 52.5519,
+  "metrics": {
+    "n_test": 87,
+    "ml_metrics": {
+      "roc_auc": 0.5243128964059197,
+      "pr_auc": 0.5135558277290431,
+      "accuracy": 0.5057,
+      "precision": 0.5,
+      "recall": 0.5349,
+      "positive_rate": 0.4943
+    },
+    "topk": [
+      {
+        "k": 10,
+        "effective_k": 10,
+        "avg_pnl": -8.0462241,
+        "sum_pnl": -80.462241,
+        "positive_pnl_fraction": 0.0,
+        "classification_hit_rate": 0.5
+      },
+      {
+        "k": 20,
+        "effective_k": 20,
+        "avg_pnl": -7.71608975,
+        "sum_pnl": -154.321795,
+        "positive_pnl_fraction": 0.0,
+        "classification_hit_rate": 0.55
+      },
+      {
+        "k": 50,
+        "effective_k": 50,
+        "avg_pnl": -7.89632462,
+        "sum_pnl": -394.816231,
+        "positive_pnl_fraction": 0.0,
+        "classification_hit_rate": 0.5
+      }
+    ],
+    "task": "classification"
+  },
+  "model_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T095858Z.joblib",
+  "summary_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T095858Z.json",
+  "created_at": "20260423T095858Z"
+}
