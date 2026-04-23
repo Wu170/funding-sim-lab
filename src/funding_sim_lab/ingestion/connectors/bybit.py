@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint
 
 
 def _to_float(value: Any) -> float | None:
@@ -280,4 +280,58 @@ class BybitReferenceConnector(HttpConnectorTemplate):
                     raw_payload={"source": "market_metrics_snapshot", "ticker": dict(t)},
                 )
             )
+        return out
+
+    # ---- open-interest history --------------------------------------------
+
+    def fetch_open_interest_history(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+        end_time: datetime | None = None,
+    ) -> list[RawOpenInterestPoint]:
+        """Fetch public OI history via /v5/market/open-interest.
+
+        ``intervalTime`` is fixed to ``1h`` so the tolerance aligner can
+        match against 8h funding snapshots within the default 1h window.
+        """
+        if not symbols:
+            return []
+        out: list[RawOpenInterestPoint] = []
+        for sym in (s.upper() for s in symbols):
+            params: dict[str, Any] = {
+                "category": "linear",
+                "symbol": sym,
+                "intervalTime": "1h",
+                "limit": max(1, min(int(limit), 200)),
+            }
+            if end_time is not None:
+                params["endTime"] = int(end_time.timestamp() * 1000)
+            try:
+                raw = self._http_get("/v5/market/open-interest", params)
+            except Exception:
+                continue
+            if not isinstance(raw, dict):
+                continue
+            rows = raw.get("result", {}).get("list", []) or []
+            for row in rows:
+                ts_ms = row.get("timestamp")
+                oi = _to_float(row.get("openInterest"))
+                if ts_ms is None or oi is None:
+                    continue
+                try:
+                    ts_iso = datetime.fromtimestamp(
+                        int(ts_ms) / 1000, tz=timezone.utc
+                    ).isoformat()
+                except (TypeError, ValueError):
+                    continue
+                out.append(
+                    RawOpenInterestPoint(
+                        exchange=self.exchange_name,
+                        venue_symbol=sym,
+                        ts=ts_iso,
+                        open_interest=oi,
+                        raw_payload=dict(row),
+                    )
+                )
         return out

@@ -6,7 +6,7 @@ the behaviour is identical to exact-timestamp matching (legacy default).
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from funding_sim_lab.storage.repository import (
     fetch_snapshots_in_range,
@@ -15,8 +15,10 @@ from funding_sim_lab.storage.repository import (
 from funding_sim_lab.storage.schema import init_db
 from funding_sim_lab.training.alignment import (
     build_nearest_index,
+    find_nearest,
     iter_pairs_with_tolerance,
     make_nearest_lookup,
+    parse_ts,
 )
 from funding_sim_lab.training.features import build_pair_features
 from funding_sim_lab.training.labels import LOOKAHEAD_HORIZONS, compute_labels
@@ -26,6 +28,11 @@ from funding_sim_lab.training.quality import compute_pair_quality, meets_filters
 LABEL_SOURCE = "realized_future_snapshots_v1"
 FEATURE_VERSION = "v2_funding_edge"
 LABEL_VERSION = "v2_tolerance_aligned"
+
+# Lookup tolerance for the historical OI-change features. Real feeds
+# arrive on 1h granularity so we need non-zero slack to hit the nearest
+# bucket.
+_OI_CHANGE_TOLERANCE_SECONDS = 3600
 
 
 def _all_horizons_missing(labels: dict, horizons: tuple[int, ...]) -> bool:
@@ -46,6 +53,69 @@ def _any_horizon_missing(labels: dict, horizons: tuple[int, ...]) -> bool:
         is None
         for h in horizons
     )
+
+
+def _oi_pct_change(
+    index, canonical_symbol: str, exchange: str, ts_now: datetime, current_oi, delta: timedelta
+) -> float | None:
+    """Return (oi_now - oi_past) / oi_past using nearest-point lookup."""
+    if current_oi is None:
+        return None
+    try:
+        cur = float(current_oi)
+    except (TypeError, ValueError):
+        return None
+    past_target = ts_now - delta
+    row, _ = find_nearest(
+        index, canonical_symbol, exchange, past_target, _OI_CHANGE_TOLERANCE_SECONDS
+    )
+    if row is None:
+        return None
+    past = row.get("open_interest")
+    if past in (None, 0, 0.0):
+        return None
+    try:
+        past_f = float(past)
+    except (TypeError, ValueError):
+        return None
+    if past_f <= 0:
+        return None
+    return round((cur - past_f) / past_f, 8)
+
+
+def _oi_change_features(
+    index,
+    long_row: dict,
+    short_row: dict,
+) -> dict:
+    """Compute 1h / 8h OI pct-change features for both sides plus diffs.
+
+    All six fields default to ``None`` — the dataset loader fills zero.
+    """
+    out = {
+        "oi_change_1h_long": None,
+        "oi_change_1h_short": None,
+        "oi_change_diff_1h": None,
+        "oi_change_8h_long": None,
+        "oi_change_8h_short": None,
+        "oi_change_diff_8h": None,
+    }
+    ts_long = parse_ts(long_row["ts"])
+    ts_short = parse_ts(short_row["ts"])
+    for label, delta in (("1h", timedelta(hours=1)), ("8h", timedelta(hours=8))):
+        long_chg = _oi_pct_change(
+            index, long_row["canonical_symbol"], long_row["exchange"],
+            ts_long, long_row.get("open_interest"), delta,
+        )
+        short_chg = _oi_pct_change(
+            index, short_row["canonical_symbol"], short_row["exchange"],
+            ts_short, short_row.get("open_interest"), delta,
+        )
+        out[f"oi_change_{label}_long"] = long_chg
+        out[f"oi_change_{label}_short"] = short_chg
+        if long_chg is not None and short_chg is not None:
+            out[f"oi_change_diff_{label}"] = round(long_chg - short_chg, 8)
+    return out
 
 
 def build_training_samples(
@@ -108,6 +178,7 @@ def build_training_samples(
         generated += 1
         matched += 1
         feature = build_pair_features(long_row, short_row)
+        oi_changes = _oi_change_features(nearest_index, long_row, short_row)
         labels = compute_labels(feature, lookup, horizons=horizons)
         if _all_horizons_missing(labels, horizons):
             missing_future += 1
@@ -116,6 +187,7 @@ def build_training_samples(
         quality = compute_pair_quality(long_row, short_row)
         sample = {
             **feature,
+            **oi_changes,
             **labels,
             **quality,
             "label_source": LABEL_SOURCE,

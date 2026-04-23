@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint
 
 
 def _to_float(value: Any) -> float | None:
@@ -308,4 +308,84 @@ class OkxReferenceConnector(HttpConnectorTemplate):
                     },
                 )
             )
+        return out
+
+    # ---- open-interest history --------------------------------------------
+
+    def fetch_open_interest_history(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+        end_time: datetime | None = None,
+    ) -> list[RawOpenInterestPoint]:
+        """Fetch public OI history via the rubik-stat endpoint.
+
+        OKX exposes OI history per **currency** (ccy), not per instId. The
+        series returned at 1H granularity tracks the total SWAP open
+        interest for that coin, so for canonical ``BTCUSDT`` and
+        ``BTCUSDC`` we return the same series (reasonable proxy; values
+        are bucketed by ccy at the venue level).
+
+        Rows arrive newest-first as ``[ts, oi, vol]``; we translate into
+        :class:`RawOpenInterestPoint` rows tagged with the full ``instId``
+        as ``venue_symbol`` so snapshot alignment works per-contract.
+        """
+        if not symbols:
+            return []
+        try:
+            self.fetch_instruments()
+        except Exception:
+            pass
+        out: list[RawOpenInterestPoint] = []
+        seen: set[tuple[str, str]] = set()
+        for s in symbols:
+            try:
+                inst_id = self._resolve_venue_symbol(s)
+            except ValueError:
+                continue
+            # BTC-USDT-SWAP -> BTC
+            parts = inst_id.split("-")
+            ccy = parts[0] if parts else None
+            if not ccy:
+                continue
+            params: dict[str, Any] = {"ccy": ccy, "period": "1H"}
+            if end_time is not None:
+                params["end"] = str(int(end_time.timestamp() * 1000))
+            try:
+                raw = self._http_get(
+                    "/api/v5/rubik/stat/contracts/open-interest-volume", params
+                )
+            except Exception:
+                continue
+            data = raw.get("data") if isinstance(raw, dict) else None
+            if not isinstance(data, list):
+                continue
+            # Keep newest `limit` rows; data is usually newest-first.
+            taken = 0
+            for row in data:
+                if taken >= int(limit):
+                    break
+                try:
+                    ts_ms = int(row[0])
+                    oi_val = float(row[1])
+                except (IndexError, TypeError, ValueError):
+                    continue
+                try:
+                    ts_iso = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).isoformat()
+                except (TypeError, ValueError):
+                    continue
+                key = (inst_id, ts_iso)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(
+                    RawOpenInterestPoint(
+                        exchange=self.exchange_name,
+                        venue_symbol=inst_id,
+                        ts=ts_iso,
+                        open_interest=oi_val,
+                        raw_payload={"ccy": ccy, "row": list(row)},
+                    )
+                )
+                taken += 1
         return out

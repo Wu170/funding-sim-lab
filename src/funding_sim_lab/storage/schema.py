@@ -89,6 +89,24 @@ class RawFundingEventRow(Base):
     raw_payload_json = Column(Text, nullable=False, default="{}")
 
 
+class RawOpenInterestEventRow(Base):
+    __tablename__ = "raw_open_interest_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "exchange", "venue_symbol", "ts", name="uq_raw_oi_exch_vsym_ts"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    exchange = Column(String, index=True, nullable=False)
+    venue_symbol = Column(String, index=True, nullable=False)
+    ts = Column(String, index=True, nullable=False)
+    open_interest = Column(Float, nullable=False)
+    source_type = Column(String, nullable=True)
+    ingestion_run_id = Column(Integer, nullable=True, index=True)
+    raw_payload_json = Column(Text, nullable=False, default="{}")
+
+
 class IngestionRunRow(Base):
     __tablename__ = "ingestion_runs"
 
@@ -192,6 +210,14 @@ class TrainingSampleRow(Base):
     mark_index_basis_long = Column(Float, nullable=True)
     mark_index_basis_short = Column(Float, nullable=True)
     basis_diff = Column(Float, nullable=True)
+
+    # OI change features (v4) — null when the historical lookup is missing
+    oi_change_1h_long = Column(Float, nullable=True)
+    oi_change_1h_short = Column(Float, nullable=True)
+    oi_change_diff_1h = Column(Float, nullable=True)
+    oi_change_8h_long = Column(Float, nullable=True)
+    oi_change_8h_short = Column(Float, nullable=True)
+    oi_change_diff_8h = Column(Float, nullable=True)
 
     # labels
     label_net_pnl_1_cycle = Column(Float, nullable=True)

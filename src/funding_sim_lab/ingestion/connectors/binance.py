@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent, RawOpenInterestPoint
 
 
 def _to_float(value: Any) -> float | None:
@@ -219,4 +219,54 @@ class BinanceReferenceConnector(HttpConnectorTemplate):
                     },
                 )
             )
+        return out
+
+    # ---- open-interest history --------------------------------------------
+
+    def fetch_open_interest_history(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+        end_time: datetime | None = None,
+    ) -> list[RawOpenInterestPoint]:
+        """Fetch public OI history via /futures/data/openInterestHist.
+
+        Period is fixed at ``1h`` so the emitted series aligns naturally
+        with 8h funding cycles (the alignment layer tolerates <=1h drift
+        by default). ``limit`` is clipped to 500 by the exchange.
+        """
+        if not symbols:
+            return []
+        out: list[RawOpenInterestPoint] = []
+        for sym in (s.upper() for s in symbols):
+            params: dict[str, Any] = {
+                "symbol": sym,
+                "period": "1h",
+                "limit": max(1, min(int(limit), 500)),
+            }
+            if end_time is not None:
+                params["endTime"] = int(end_time.timestamp() * 1000)
+            raw = self._safe_get("/futures/data/openInterestHist", params)
+            if not isinstance(raw, list):
+                continue
+            for row in raw:
+                ts_ms = row.get("timestamp")
+                oi = _to_float(row.get("sumOpenInterest"))
+                if ts_ms is None or oi is None:
+                    continue
+                try:
+                    ts_iso = datetime.fromtimestamp(
+                        int(ts_ms) / 1000, tz=timezone.utc
+                    ).isoformat()
+                except (TypeError, ValueError):
+                    continue
+                out.append(
+                    RawOpenInterestPoint(
+                        exchange=self.exchange_name,
+                        venue_symbol=sym,
+                        ts=ts_iso,
+                        open_interest=oi,
+                        raw_payload=dict(row),
+                    )
+                )
         return out

@@ -39,6 +39,13 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     "mark_index_basis_long",
     "mark_index_basis_short",
     "basis_diff",
+    # v4 OI-change features — populated by builder when OI history is available.
+    "oi_change_1h_long",
+    "oi_change_1h_short",
+    "oi_change_diff_1h",
+    "oi_change_8h_long",
+    "oi_change_8h_short",
+    "oi_change_diff_8h",
 )
 
 CLASSIFICATION_TARGETS: tuple[str, ...] = (

@@ -49,3 +49,20 @@ class RawFundingEvent(BaseModel):
     volume_24h: float | None = None
     bid_ask_spread_bps: float | None = None
     raw_payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class RawOpenInterestPoint(BaseModel):
+    """A single historical open-interest observation.
+
+    ``open_interest`` is expressed in the unit the exchange returns (coin
+    units for most venues; contracts for some OKX paths). Normalizers keep
+    the connector's native unit and rely on per-exchange consistency
+    downstream — we only compute cross-exchange OI *ratios* from pairs
+    that share the same unit conventionally.
+    """
+
+    exchange: str
+    venue_symbol: str
+    ts: str  # ISO 8601
+    open_interest: float
+    raw_payload: dict[str, Any] = Field(default_factory=dict)

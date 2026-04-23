@@ -182,29 +182,49 @@ funding-sim-lab backfill-market-metrics --exchange bitunix --symbols BTCUSDT ETH
 
 | exchange | OI current | OI history | mark/index | volume | spread | funding_rate |
 |---|---|---|---|---|---|---|
-| bybit   | ✅ 单次 `/v5/market/tickers` 全取 | ❌ | ✅/✅ | ✅ turnover24h | ✅ bid1/ask1 | ✅ |
-| binance | ✅ `/fapi/v1/openInterest` | ❌（未接 `/futures/data/openInterestHist`） | ✅ premiumIndex / ✅ | ✅ ticker/24hr | ✅ bookTicker | ✅ |
-| okx     | ✅ `/api/v5/public/open-interest` | ❌ | ✅ mark-price / ❌ 该端点没 idxPx | ✅ market/ticker | ✅ bidPx/askPx | ✅ |
+| bybit   | ✅ 单次 `/v5/market/tickers` 全取 | ✅ `/v5/market/open-interest?intervalTime=1h` | ✅/✅ | ✅ turnover24h | ✅ bid1/ask1 | ✅ |
+| binance | ✅ `/fapi/v1/openInterest` | ✅ `/futures/data/openInterestHist?period=1h` | ✅ premiumIndex / ✅ | ✅ ticker/24hr | ✅ bookTicker | ✅ |
+| okx     | ✅ `/api/v5/public/open-interest` | ✅ `/api/v5/rubik/stat/contracts/open-interest-volume?period=1H`（ccy 级） | ✅ mark-price / ❌ 该端点没 idxPx | ✅ market/ticker | ✅ bidPx/askPx | ✅ |
 | bitunix | ❌ 无公开 OI 端点 | ❌ | ✅ / ❌ | ✅ quoteVol | ❌ 无公开盘口 | ✅ |
 
-**重要**：bitunix 的 OI / index / spread 如实保留为 `placeholder_fields_json` 里的 placeholder，**不伪造**。capability matrix 里 `bitunix.supports_open_interest_current=False`。
+**重要**：bitunix 的 OI / index / spread 如实保留为 `placeholder_fields_json` 里的 placeholder，**不伪造**。capability matrix 里 `bitunix.supports_open_interest_current=False` / `supports_open_interest_history=False`。
 
-### Schema 变化（v3）
+### Schema 变化（v3 + v4）
 
-`training_samples` 新增 6 列派生特征（全部进入 `modeling.FEATURE_COLUMNS`）：
+`training_samples` 的派生特征（全部进入 `modeling.FEATURE_COLUMNS`）：
 
+**v3 — pair-level 截面特征**：
 - `open_interest_diff` = `oi_long - oi_short`
 - `open_interest_ratio` = `oi_long / oi_short`
 - `volume_ratio` = `volume_long / volume_short`
-- `mark_index_basis_long` = `(mark - index) / index`（index==0 时为 null）
-- `mark_index_basis_short` 同上
+- `mark_index_basis_long/short` = `(mark - index) / index`（index==0 时为 null）
 - `basis_diff` = `basis_long - basis_short`
+
+**v4 — OI change 时序特征**（依赖 OI history）：
+- `oi_change_1h_long/short/diff_1h`
+- `oi_change_8h_long/short/diff_8h`
 
 任意一边原始字段缺失时该特征为 `null`，modeling loader 按 0 填充，不污染模型。
 
+### OI history backfill pipeline
+
+独立的 `backfill-open-interest` 命令负责把历史 OI 对齐回写到 canonical `market_snapshots`：
+
+```bash
+funding-sim-lab backfill-open-interest --exchange binance --symbols BTCUSDT ETHUSDT --limit 500 --alignment-tolerance-seconds 3600
+funding-sim-lab backfill-open-interest --exchange okx     --symbols BTCUSDT ETHUSDT --limit 500
+funding-sim-lab backfill-open-interest --exchange bybit   --symbols BTCUSDT ETHUSDT --limit 500
+```
+
+管道步骤：
+1. `connector.fetch_open_interest_history` 拉公共端点返回 `RawOpenInterestPoint` 时间序列。
+2. 写入新表 `raw_open_interest_events`（按 `(exchange, venue_symbol, ts)` 去重）。
+3. 对每条 funding-history `market_snapshots` 行按容差（默认 1h）取最近的 OI 点，**仅当 `open_interest` 当前为 NULL 时写入**，并更新 `placeholder_fields_json` 和 `field_completeness_score`。
+4. 输出摘要：`inserted_raw` / `fetched_points` / `matched_snapshots` / `updated_snapshots` / `unmatched_points` / `completeness_gain`。
+
 ### 已知结构性限制
 
-`backfill-market-metrics` 只能写**当前时刻**一条快照 —— 这些行**没有未来的 funding-history 行**当 label，因此会被 `build-training-samples` 的"drop rows where target is NULL"筛掉。想让 OI 真正进入训练矩阵，需要之一：(a) 让 metrics 的 ts 在后续 backfill 的 funding 历史里"被追上"（即等下一个 funding 周期），(b) 实现 OI **history** endpoints（`binance /futures/data/openInterestHist`、`bybit /v5/market/open-interest`、`okx /api/v5/rubik/stat/contracts/open-interest-history`）把整段历史填实。
+`backfill-market-metrics` 写的是**当前时刻**快照，`backfill-open-interest` 才是**历史时序**。OKX 的 OI history 在 ccy 级（不区分 USDT/USDC perp），在同 ccy 多 perp 场景下会映射到同一条序列；后续若需要 instId 级别粒度需要等待公共端点开放。bitunix 目前没有公开 OI 端点，老实标注 `supports_open_interest_history=False`。
 
 ## 训练一版 baseline 并评估 top-k 真实收益
 

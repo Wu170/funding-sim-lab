@@ -35,10 +35,10 @@ def empty_db_url():
 
 
 def test_capabilities_advertise_new_flags() -> None:
-    # Bybit is the gold standard: full ticker snapshot + OI current + spread.
+    # Bybit is the gold standard: full ticker snapshot + OI current + OI history + spread.
     bybit = get_capability("bybit")
     assert bybit.supports_open_interest_current is True
-    assert bybit.supports_open_interest_history is False
+    assert bybit.supports_open_interest_history is True
     assert bybit.supports_ticker_snapshot is True
     assert bybit.supports_spread_snapshot is True
     assert bybit.supports_volume_snapshot is True
@@ -46,14 +46,15 @@ def test_capabilities_advertise_new_flags() -> None:
     # Bitunix honestly has no OI / spread / index endpoints -> False.
     bitunix = get_capability("bitunix")
     assert bitunix.supports_open_interest_current is False
+    assert bitunix.supports_open_interest_history is False
     assert bitunix.supports_spread_snapshot is False
     assert bitunix.supports_volume_snapshot is True
 
-    # Binance / OKX both have OI current but no public OI history here.
+    # Binance / OKX: OI current AND OI history now wired.
     for name in ("binance", "okx"):
         cap = get_capability(name)
         assert cap.supports_open_interest_current is True
-        assert cap.supports_open_interest_history is False
+        assert cap.supports_open_interest_history is True
         assert cap.supports_ticker_snapshot is True
 
 

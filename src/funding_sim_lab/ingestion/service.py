@@ -10,8 +10,10 @@ from funding_sim_lab.ingestion.capabilities import assert_supports, get_capabili
 from funding_sim_lab.ingestion.registry import get_connector
 from funding_sim_lab.normalization.market import normalize_funding_events
 from funding_sim_lab.storage.repository import (
+    apply_open_interest_to_snapshots,
     insert_market_snapshots,
     insert_raw_funding_events,
+    insert_raw_open_interest_events,
     record_ingestion_run,
     upsert_instruments,
 )
@@ -264,3 +266,152 @@ def backfill_market_metrics(
 def _backfill_market_metrics_unused(*_, **__) -> None:  # pragma: no cover
     """Reserved hook for future background refresh jobs."""
     return None
+
+
+def backfill_open_interest(
+    db_url: str,
+    exchange: str,
+    symbols: list[str],
+    limit: int = 100,
+    alignment_tolerance_seconds: int = 3600,
+    connector: ExchangeConnector | None = None,
+) -> dict:
+    """Fetch OI history, persist raw points, and align them into
+    ``market_snapshots``.
+
+    Pipeline steps:
+
+    1. ``connector.fetch_open_interest_history`` — raw time series.
+    2. Persist to ``raw_open_interest_events`` with dedup on
+       ``(exchange, venue_symbol, ts)``.
+    3. Group by venue_symbol and call
+       :func:`apply_open_interest_to_snapshots` with the requested
+       tolerance (default 1h) so each existing funding-history snapshot
+       gets its nearest OI value attached. Placeholder markers and
+       completeness scores are recomputed.
+    4. Record an ``ingestion_runs`` row.
+
+    Returns a summary dict::
+
+        {
+          "inserted_raw":          <new raw_open_interest_events rows>,
+          "fetched_points":        <total points returned by connector>,
+          "matched_snapshots":     <snapshots successfully paired>,
+          "updated_snapshots":     <subset whose open_interest was NULL>,
+          "unmatched_snapshots":   <snapshots outside tolerance>,
+          "unmatched_points":      <raw points that found no snapshot>,
+          "completeness_gain":     <updated_snapshots (proxy metric)>,
+        }
+    """
+    init_db(db_url)
+    started_at = datetime.now(timezone.utc)
+    conn = connector if connector is not None else get_connector(exchange)
+    cap = get_capability(conn.exchange_name)
+
+    # Make sure the instrument cache is warm so per-connector symbol
+    # resolution works (OKX needs this for canonical -> instId).
+    try:
+        conn.fetch_instruments()
+    except NotImplementedError:
+        pass
+
+    if cap is not None and not cap.supports_open_interest_history:
+        msg = f"{conn.exchange_name} does not advertise open-interest history"
+        record_ingestion_run(
+            db_url=db_url,
+            exchange=conn.exchange_name,
+            task="backfill_open_interest",
+            symbols=symbols,
+            raw_inserted=0,
+            normalized_inserted=0,
+            started_at=started_at,
+            status="unsupported",
+            message=msg,
+        )
+        return {
+            "exchange": conn.exchange_name,
+            "status": "unsupported",
+            "message": msg,
+            "inserted_raw": 0,
+            "fetched_points": 0,
+            "matched_snapshots": 0,
+            "updated_snapshots": 0,
+            "unmatched_snapshots": 0,
+            "unmatched_points": 0,
+            "completeness_gain": 0,
+        }
+
+    try:
+        points = conn.fetch_open_interest_history(symbols=symbols, limit=limit)
+    except NotImplementedError as exc:
+        record_ingestion_run(
+            db_url=db_url,
+            exchange=conn.exchange_name,
+            task="backfill_open_interest",
+            symbols=symbols,
+            raw_inserted=0,
+            normalized_inserted=0,
+            started_at=started_at,
+            status="stub",
+            message=str(exc),
+        )
+        return {
+            "exchange": conn.exchange_name,
+            "status": "stub",
+            "message": str(exc),
+            "inserted_raw": 0,
+            "fetched_points": 0,
+            "matched_snapshots": 0,
+            "updated_snapshots": 0,
+            "unmatched_snapshots": 0,
+            "unmatched_points": 0,
+            "completeness_gain": 0,
+        }
+
+    inserted_raw = insert_raw_open_interest_events(db_url, points)
+
+    # Align per venue_symbol so OKX's ccy-level series is correctly mapped
+    # back to each instId group.
+    by_sym: dict[str, list[tuple[str, float]]] = {}
+    for p in points:
+        by_sym.setdefault(p.venue_symbol, []).append((p.ts, float(p.open_interest)))
+
+    matched = 0
+    updated = 0
+    unmatched_snaps = 0
+    unmatched_pts = 0
+    for venue_symbol, pts in by_sym.items():
+        summary = apply_open_interest_to_snapshots(
+            db_url=db_url,
+            exchange=conn.exchange_name,
+            venue_symbol=venue_symbol,
+            points=pts,
+            alignment_tolerance_seconds=alignment_tolerance_seconds,
+        )
+        matched += summary["matched_snapshots"]
+        updated += summary["updated_snapshots"]
+        unmatched_snaps += summary["unmatched_snapshots"]
+        unmatched_pts += summary["unmatched_points"]
+
+    record_ingestion_run(
+        db_url=db_url,
+        exchange=conn.exchange_name,
+        task="backfill_open_interest",
+        symbols=symbols,
+        raw_inserted=inserted_raw,
+        normalized_inserted=updated,
+        started_at=started_at,
+    )
+    return {
+        "exchange": conn.exchange_name,
+        "status": "ok",
+        "source_type": "real_api" if cap and cap.status in ("reference", "production_ready") else None,
+        "inserted_raw": inserted_raw,
+        "fetched_points": len(points),
+        "matched_snapshots": matched,
+        "updated_snapshots": updated,
+        "unmatched_snapshots": unmatched_snaps,
+        "unmatched_points": unmatched_pts,
+        "completeness_gain": updated,
+        "alignment_tolerance_seconds": int(alignment_tolerance_seconds),
+    }

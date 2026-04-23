@@ -15,6 +15,7 @@ from funding_sim_lab.storage.schema import (
     IngestionRunRow,
     MarketSnapshotRow,
     RawFundingEventRow,
+    RawOpenInterestEventRow,
     TrainingSampleRow,
 )
 
@@ -157,6 +158,184 @@ def count_raw_funding_events(db_url: str) -> int:
     engine = _engine(db_url)
     with Session(engine) as session:
         return int(session.query(RawFundingEventRow).count())
+
+
+# ---------- raw open-interest events ----------
+
+
+def insert_raw_open_interest_events(
+    db_url: str, points: list, ingestion_run_id: int | None = None
+) -> int:
+    """Insert RawOpenInterestPoint rows with (exchange, venue_symbol, ts) dedup.
+
+    ``points`` accepts either ``RawOpenInterestPoint`` pydantic instances or
+    plain dicts carrying the same keys.
+    """
+    if not points:
+        return 0
+    engine = _engine(db_url)
+    rows: list[dict] = []
+    for p in points:
+        pd = p.model_dump() if hasattr(p, "model_dump") else dict(p)
+        rows.append(
+            {
+                "exchange": pd["exchange"],
+                "venue_symbol": pd["venue_symbol"],
+                "ts": pd["ts"],
+                "open_interest": float(pd["open_interest"]),
+                "source_type": pd.get("source_type"),
+                "ingestion_run_id": ingestion_run_id,
+                "raw_payload_json": json.dumps(
+                    pd.get("raw_payload") or {}, ensure_ascii=False
+                ),
+            }
+        )
+    with Session(engine) as session:
+        n = _insert_ignore(session, RawOpenInterestEventRow, rows)
+        session.commit()
+    return n
+
+
+def count_raw_open_interest_events(db_url: str) -> int:
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        return int(session.query(RawOpenInterestEventRow).count())
+
+
+def fetch_raw_open_interest_events(
+    db_url: str,
+    exchange: str | None = None,
+    venue_symbol: str | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(RawOpenInterestEventRow)
+        if exchange:
+            stmt = stmt.where(RawOpenInterestEventRow.exchange == exchange.lower())
+        if venue_symbol:
+            stmt = stmt.where(RawOpenInterestEventRow.venue_symbol == venue_symbol)
+        stmt = stmt.order_by(
+            RawOpenInterestEventRow.ts.asc(), RawOpenInterestEventRow.id.asc()
+        )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return [
+            {
+                "id": r.id,
+                "exchange": r.exchange,
+                "venue_symbol": r.venue_symbol,
+                "ts": r.ts,
+                "open_interest": r.open_interest,
+                "source_type": r.source_type,
+                "ingestion_run_id": r.ingestion_run_id,
+            }
+            for r in session.execute(stmt).scalars().all()
+        ]
+
+
+def apply_open_interest_to_snapshots(
+    db_url: str,
+    exchange: str,
+    venue_symbol: str,
+    points: list[tuple[str, float]],
+    alignment_tolerance_seconds: int = 3600,
+) -> dict:
+    """Align (ts, oi) points to existing ``market_snapshots`` rows and update.
+
+    For every snapshot row matching ``(exchange, venue_symbol)``, pick the
+    temporally-nearest OI point inside ``alignment_tolerance_seconds`` and
+    set ``open_interest`` (only if currently NULL) plus recompute
+    ``field_completeness_score`` / ``placeholder_fields_json`` to drop the
+    ``"open_interest"`` placeholder marker.
+
+    Returns a summary dict::
+
+        {
+          "matched_snapshots":   <snapshots that got a point>,
+          "updated_snapshots":   <subset where open_interest was actually NULL>,
+          "unmatched_snapshots": <snapshots with no point within tolerance>,
+          "unmatched_points":    <OI points whose nearest snapshot was > tolerance>,
+        }
+    """
+    from datetime import datetime as _dt
+    from bisect import bisect_left
+
+    if not points:
+        return {
+            "matched_snapshots": 0,
+            "updated_snapshots": 0,
+            "unmatched_snapshots": 0,
+            "unmatched_points": 0,
+        }
+
+    pts_sorted = sorted(
+        [(_dt.fromisoformat(ts), float(oi)) for ts, oi in points],
+        key=lambda x: x[0],
+    )
+    pt_times = [p[0] for p in pts_sorted]
+    used_points: set[int] = set()
+    tol = int(alignment_tolerance_seconds)
+
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(MarketSnapshotRow)
+            .where(MarketSnapshotRow.exchange == exchange.lower())
+            .where(MarketSnapshotRow.venue_symbol == venue_symbol)
+            .order_by(MarketSnapshotRow.ts.asc())
+        )
+        snaps = session.execute(stmt).scalars().all()
+        matched = 0
+        updated = 0
+        unmatched_snaps = 0
+        for snap in snaps:
+            target = _dt.fromisoformat(snap.ts)
+            i = bisect_left(pt_times, target)
+            best_idx: int | None = None
+            best_dt: float | None = None
+            for cand in (i, i - 1):
+                if 0 <= cand < len(pts_sorted):
+                    dt = abs((pts_sorted[cand][0] - target).total_seconds())
+                    if dt <= tol and (best_dt is None or dt < best_dt):
+                        best_dt = dt
+                        best_idx = cand
+            if best_idx is None:
+                unmatched_snaps += 1
+                continue
+            matched += 1
+            used_points.add(best_idx)
+            if snap.open_interest is not None:
+                continue
+            new_oi = pts_sorted[best_idx][1]
+            snap.open_interest = new_oi
+            # Drop "open_interest" placeholder + recompute completeness.
+            try:
+                placeholders = set(json.loads(snap.placeholder_fields_json or "[]"))
+            except Exception:
+                placeholders = set()
+            if "open_interest" in placeholders:
+                placeholders.discard("open_interest")
+                snap.placeholder_fields_json = json.dumps(sorted(placeholders))
+            tracked = (
+                "mark_price",
+                "index_price",
+                "bid_ask_spread_bps",
+                "volume_24h",
+                "open_interest",
+                "next_funding_time",
+            )
+            filled = len(tracked) - len(placeholders & set(tracked))
+            snap.field_completeness_score = round(filled / len(tracked), 4)
+            updated += 1
+        session.commit()
+    unmatched_points = max(0, len(pts_sorted) - len(used_points))
+    return {
+        "matched_snapshots": matched,
+        "updated_snapshots": updated,
+        "unmatched_snapshots": unmatched_snaps,
+        "unmatched_points": unmatched_points,
+    }
 
 
 # ---------- instruments ----------
@@ -328,6 +507,12 @@ _TRAINING_SAMPLE_COLUMNS: tuple[str, ...] = (
     "mark_index_basis_long",
     "mark_index_basis_short",
     "basis_diff",
+    "oi_change_1h_long",
+    "oi_change_1h_short",
+    "oi_change_diff_1h",
+    "oi_change_8h_long",
+    "oi_change_8h_short",
+    "oi_change_diff_8h",
     "label_net_pnl_1_cycle",
     "label_net_pnl_2_cycles",
     "label_net_pnl_3_cycles",

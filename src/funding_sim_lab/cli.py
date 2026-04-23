@@ -5,6 +5,7 @@ import typer
 
 from funding_sim_lab.ingestion import backfill_funding as _backfill_funding
 from funding_sim_lab.ingestion import backfill_market_metrics as _backfill_market_metrics
+from funding_sim_lab.ingestion import backfill_open_interest as _backfill_open_interest
 from funding_sim_lab.ingestion import list_connectors as _list_connectors
 from funding_sim_lab.ingestion import seed_mock_market_data
 from funding_sim_lab.ingestion.capabilities import list_capabilities
@@ -172,6 +173,44 @@ def backfill_market_metrics_cmd(
     try:
         result = _backfill_market_metrics(
             db_url=db_url, exchange=exchange, symbols=collected, limit=limit
+        )
+    except KeyError as exc:
+        result = {"status": "error", "message": str(exc)}
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command(
+    "backfill-open-interest",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": False},
+)
+def backfill_open_interest_cmd(
+    ctx: typer.Context,
+    exchange: str = typer.Option(..., "--exchange"),
+    symbols: list[str] = typer.Option(..., "--symbols"),
+    limit: int = typer.Option(100, "--limit"),
+    alignment_tolerance_seconds: int = typer.Option(
+        3600, "--alignment-tolerance-seconds"
+    ),
+) -> None:
+    """Fetch OI history, persist raw points, and update existing
+    ``market_snapshots`` rows in-place with aligned open_interest values.
+
+    Connectors without ``supports_open_interest_history=True`` return
+    ``status=unsupported``.
+    """
+    collected: list[str] = []
+    for raw in list(symbols) + list(ctx.args):
+        for part in str(raw).replace(",", " ").split():
+            if part:
+                collected.append(part)
+    db_url = load_settings().app.db_url
+    try:
+        result = _backfill_open_interest(
+            db_url=db_url,
+            exchange=exchange,
+            symbols=collected,
+            limit=limit,
+            alignment_tolerance_seconds=alignment_tolerance_seconds,
         )
     except KeyError as exc:
         result = {"status": "error", "message": str(exc)}

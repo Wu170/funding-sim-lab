@@ -10,7 +10,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime
 
-from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
+from funding_sim_lab.ingestion.types import (
+    InstrumentInfo,
+    RawFundingEvent,
+    RawOpenInterestPoint,
+)
 
 
 class ExchangeConnector(ABC):
@@ -80,6 +84,27 @@ class ExchangeConnector(ABC):
         """
         raise NotImplementedError(
             f"{self.exchange_name} does not provide market-metrics snapshots"
+        )
+
+    def fetch_open_interest_history(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+        end_time: datetime | None = None,
+    ) -> list[RawOpenInterestPoint]:
+        """Return a time series of open-interest points per symbol.
+
+        Connectors that wire a public OI-history endpoint emit one
+        :class:`RawOpenInterestPoint` per tick, in the exchange's native
+        time granularity (typically 1h). The service layer aligns these
+        points to canonical ``market_snapshots`` rows via nearest-match
+        within a configurable tolerance.
+
+        Default is ``NotImplementedError`` so the capability matrix and
+        the service layer can fall back gracefully.
+        """
+        raise NotImplementedError(
+            f"{self.exchange_name} does not provide open-interest history"
         )
 
     def normalize_symbol(self, raw_symbol: str) -> str:

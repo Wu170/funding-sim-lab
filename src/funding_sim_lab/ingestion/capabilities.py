@@ -82,7 +82,7 @@ def _bootstrap() -> None:
             supports_instruments=True,
             supports_open_interest=True,
             supports_open_interest_current=True,
-            supports_open_interest_history=False,
+            supports_open_interest_history=True,
             supports_ticker_snapshot=True,
             supports_spread_snapshot=True,
             supports_volume_snapshot=True,
@@ -93,9 +93,8 @@ def _bootstrap() -> None:
                 "Reference implementation: USDT-M perpetuals via public "
                 "/fapi/v1 endpoints. Market-metrics snapshot combines "
                 "premiumIndex (mark/index/lastFundingRate), openInterest, "
-                "ticker/24hr (volume) and ticker/bookTicker (spread). No "
-                "public openInterestHist on /fapi/v1 — history is "
-                "current-snapshot only."
+                "ticker/24hr (volume) and ticker/bookTicker (spread). OI "
+                "history uses public /futures/data/openInterestHist."
             ),
         ),
         ConnectorCapability(
@@ -107,7 +106,7 @@ def _bootstrap() -> None:
             supports_instruments=True,
             supports_open_interest=True,
             supports_open_interest_current=True,
-            supports_open_interest_history=False,
+            supports_open_interest_history=True,
             supports_ticker_snapshot=True,
             supports_spread_snapshot=True,
             supports_volume_snapshot=True,
@@ -116,10 +115,12 @@ def _bootstrap() -> None:
             requires_auth=False,
             notes=(
                 "Reference implementation: USDT/USDC-margined SWAPs via public "
-                "/api/v5/public endpoints. Funding history payload has no "
+                "/api/v5 endpoints. Funding history payload has no "
                 "mark/index price -> those stay as placeholders. Market-metrics "
                 "snapshot uses mark-price, funding-rate, open-interest and "
-                "/api/v5/market/ticker (volume + bid/ask). No public OI history."
+                "/api/v5/market/ticker (volume + bid/ask). OI history via "
+                "/api/v5/rubik/stat/contracts/open-interest-volume (ccy-level "
+                "1H series)."
             ),
         ),
         ConnectorCapability(
@@ -131,7 +132,7 @@ def _bootstrap() -> None:
             supports_instruments=True,
             supports_open_interest=True,
             supports_open_interest_current=True,
-            supports_open_interest_history=False,
+            supports_open_interest_history=True,
             supports_ticker_snapshot=True,
             supports_spread_snapshot=True,
             supports_volume_snapshot=True,
@@ -143,8 +144,10 @@ def _bootstrap() -> None:
                 "/v5/market/instruments-info, /v5/market/funding/history, and "
                 "/v5/market/tickers. A single /v5/market/tickers call yields "
                 "mark/index/OI/volume/bid/ask/next_funding_time, which drives "
-                "the market-metrics snapshot. Funding history still does not "
-                "carry point-in-time mark/OI, so older rows remain placeholders."
+                "the market-metrics snapshot. OI history via "
+                "/v5/market/open-interest?intervalTime=1h. Funding history "
+                "still does not carry point-in-time mark/OI, so older rows "
+                "remain placeholders."
             ),
         ),
         ConnectorCapability(
