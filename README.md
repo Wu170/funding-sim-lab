@@ -74,7 +74,8 @@ funding-sim-lab demo
 
 * `mock`, `demo` → `status=mock`（确定性本地数据）
 * `binance` → `status=reference`（USDT-M 公共 `/fapi/v1` 路径；实现在 `ingestion/connectors/binance.py`，基于通用模板 `connectors/template.py`；HTTP 通过 `_http_get` hook，测试里 monkeypatch）
-* `okx`, `bybit`, `bitget`, `gate`, `hyperliquid` → `status=stub`（只在 registry/capabilities 注册，实际调用被 capability gate 拒绝）
+* `okx` → `status=reference`（USDT/USDC-margined SWAP，`/api/v5/public/instruments` + `/api/v5/public/funding-rate-history`；实现在 `ingestion/connectors/okx.py`；同样基于 `HttpConnectorTemplate`）。OKX 的 `instId`（如 `BTC-USDT-SWAP`）在连接器内部与 canonical `BTCUSDT` 做双向映射；funding 历史 payload 不含 mark/index price，所以这两个字段在 snapshot 里标为 placeholder
+* `bybit`, `bitget`, `gate`, `hyperliquid` → `status=stub`（只在 registry/capabilities 注册，实际调用被 capability gate 拒绝）
 
 新增一个交易所只需三步：填 `ConnectorCapability`、继承 `HttpConnectorTemplate`、实现 `_instruments_endpoint` / `_funding_history_endpoint` / `_to_instruments` / `_to_raw_events`，上层 backfill / normalization / training 不需要改动。
 

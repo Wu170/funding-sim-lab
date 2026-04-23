@@ -82,10 +82,20 @@ def _bootstrap() -> None:
         ),
         ConnectorCapability(
             exchange_name="okx",
-            status="stub",
+            status="reference",
+            supports_funding_history=True,
+            supports_mark_price_history=False,
+            supports_index_price_history=False,
             supports_instruments=True,
-            funding_interval_mode="fixed",
-            notes="Stub: schema known, HTTP client pending.",
+            supports_open_interest=False,
+            supports_live_stream=False,
+            funding_interval_mode="variable",
+            requires_auth=False,
+            notes=(
+                "Reference implementation: USDT/USDC-margined SWAPs via public "
+                "/api/v5/public endpoints. Funding history payload has no "
+                "mark/index price -> those stay as placeholders."
+            ),
         ),
         ConnectorCapability(
             exchange_name="bybit",

@@ -49,7 +49,9 @@ def test_capability_registry_lists_all_connectors() -> None:
 
 def test_capability_lookup_and_assertion() -> None:
     assert get_capability("mock").supports_funding_history is True
-    assert get_capability("okx").status == "stub"
+    assert get_capability("okx").status == "reference"
+    assert get_capability("okx").supports_funding_history is True
+    assert get_capability("bybit").status == "stub"
     ok, _ = assert_supports("mock", "funding_history")
     assert ok
     ok, msg = assert_supports("bybit", "funding_history")

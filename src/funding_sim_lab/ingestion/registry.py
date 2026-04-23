@@ -55,12 +55,13 @@ def _bootstrap() -> None:
     from funding_sim_lab.ingestion.connectors.mock import MockConnector
     from funding_sim_lab.ingestion.connectors.demo import DemoConnector
     from funding_sim_lab.ingestion.connectors.binance import BinanceReferenceConnector
+    from funding_sim_lab.ingestion.connectors.okx import OkxReferenceConnector
     from funding_sim_lab.ingestion.connectors import stubs
 
     register_connector("mock", MockConnector)
     register_connector("demo", DemoConnector)
     register_connector("binance", BinanceReferenceConnector)
-    register_connector("okx", stubs.OkxConnector)
+    register_connector("okx", OkxReferenceConnector)
     register_connector("bybit", stubs.BybitConnector)
     register_connector("bitget", stubs.BitgetConnector)
     register_connector("gate", stubs.GateConnector)
