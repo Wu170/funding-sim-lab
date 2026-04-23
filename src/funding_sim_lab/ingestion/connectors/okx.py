@@ -33,6 +33,27 @@ from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
 from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
 
 
+def _to_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _first_data_row(raw: Any) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    data = raw.get("data")
+    if isinstance(data, list) and data:
+        row = data[0]
+        return row if isinstance(row, dict) else None
+    if isinstance(data, dict):
+        return data
+    return None
+
+
 def _canonical_from_parts(base: str | None, quote: str | None) -> str | None:
     if not base or not quote:
         return None
@@ -184,3 +205,107 @@ class OkxReferenceConnector(HttpConnectorTemplate):
                 if inst.venue_symbol.upper() == s or inst.canonical_symbol.upper() == s:
                     return inst.venue_symbol
         return _venue_from_canonical(s)
+
+    # ---- market-metrics snapshot -------------------------------------------
+
+    def _safe_get(self, path: str, params: dict | None = None) -> Any:
+        try:
+            return self._http_get(path, params)
+        except Exception:
+            return None
+
+    def fetch_market_metrics(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+    ) -> list[RawFundingEvent]:
+        """Build one current-ts RawFundingEvent per symbol from public endpoints.
+
+        Combines:
+          * /api/v5/public/mark-price      -> mark_price, index_price
+          * /api/v5/public/funding-rate    -> fundingRate, nextFundingTime
+          * /api/v5/public/open-interest   -> open_interest (oi in coin units)
+          * /api/v5/market/ticker          -> volCcy24h, bidPx/askPx
+        """
+        if not symbols:
+            return []
+        # Make sure instrument cache is populated so _resolve_venue_symbol
+        # can translate canonical names to instId.
+        try:
+            self.fetch_instruments()
+        except Exception:
+            pass
+        venue_map: dict[str, str] = {}
+        for s in symbols:
+            try:
+                venue_map[s.upper()] = self._resolve_venue_symbol(s)
+            except ValueError:
+                continue
+        if not venue_map:
+            return []
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[RawFundingEvent] = []
+        for canonical, inst_id in sorted(venue_map.items()):
+            mp = self._safe_get(
+                "/api/v5/public/mark-price", {"instType": "SWAP", "instId": inst_id}
+            )
+            fr = self._safe_get("/api/v5/public/funding-rate", {"instId": inst_id})
+            oi = self._safe_get(
+                "/api/v5/public/open-interest", {"instType": "SWAP", "instId": inst_id}
+            )
+            tk = self._safe_get("/api/v5/market/ticker", {"instId": inst_id})
+
+            mp_row = _first_data_row(mp)
+            fr_row = _first_data_row(fr)
+            oi_row = _first_data_row(oi)
+            tk_row = _first_data_row(tk)
+
+            mark = _to_float((mp_row or {}).get("markPx"))
+            # OKX does not return indexPrice on mark-price endpoint; ticker has it.
+            index = _to_float((mp_row or {}).get("idxPx"))
+            rate = _to_float((fr_row or {}).get("fundingRate"))
+            next_ft_ms = _to_float((fr_row or {}).get("nextFundingTime"))
+            next_ft_iso: str | None = None
+            if next_ft_ms is not None and next_ft_ms > 0:
+                next_ft_iso = datetime.fromtimestamp(
+                    next_ft_ms / 1000, tz=timezone.utc
+                ).isoformat()
+            # OKX `oi` is in contracts; `oiCcy` is in base-coin units; prefer oiCcy.
+            oi_val = _to_float((oi_row or {}).get("oiCcy"))
+            if oi_val is None:
+                oi_val = _to_float((oi_row or {}).get("oi"))
+            vol = _to_float((tk_row or {}).get("volCcy24h"))
+            bid = _to_float((tk_row or {}).get("bidPx"))
+            ask = _to_float((tk_row or {}).get("askPx"))
+            spread_bps: float | None = None
+            if bid is not None and ask is not None and bid > 0 and ask >= bid:
+                mid = (bid + ask) / 2.0
+                if mid > 0:
+                    spread_bps = round((ask - bid) / mid * 10_000, 4)
+
+            if all(x is None for x in (mark, index, oi_val, vol, spread_bps)) and rate is None:
+                continue
+            out.append(
+                RawFundingEvent(
+                    exchange=self.exchange_name,
+                    venue_symbol=inst_id,
+                    ts=now_iso,
+                    funding_rate=rate if rate is not None else 0.0,
+                    mark_price=mark,
+                    index_price=index,
+                    open_interest=oi_val,
+                    volume_24h=vol,
+                    bid_ask_spread_bps=spread_bps,
+                    next_funding_time=next_ft_iso,
+                    funding_interval_hours=self.default_funding_interval_hours,
+                    raw_payload={
+                        "source": "market_metrics_snapshot",
+                        "mark_price": mp_row,
+                        "funding_rate": fr_row,
+                        "open_interest": oi_row,
+                        "ticker": tk_row,
+                    },
+                )
+            )
+        return out

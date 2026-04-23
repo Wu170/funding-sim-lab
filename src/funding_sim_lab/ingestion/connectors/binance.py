@@ -16,6 +16,15 @@ from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
 from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
 
 
+def _to_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class BinanceReferenceConnector(HttpConnectorTemplate):
     exchange_name = "binance"
     base_url = "https://fapi.binance.com"
@@ -100,3 +109,114 @@ class BinanceReferenceConnector(HttpConnectorTemplate):
 
     def normalize_symbol(self, raw_symbol: str) -> str:
         return raw_symbol.upper()
+
+    # ---- market-metrics snapshot -------------------------------------------
+
+    def _safe_get(self, path: str, params: dict | None = None) -> Any:
+        try:
+            return self._http_get(path, params)
+        except Exception:
+            return None
+
+    def fetch_market_metrics(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+    ) -> list[RawFundingEvent]:
+        """Build one current-ts RawFundingEvent per symbol from public endpoints.
+
+        Combines:
+          * /fapi/v1/premiumIndex         -> mark/index/lastFundingRate/nextFundingTime
+          * /fapi/v1/openInterest?symbol  -> open_interest (one call per symbol)
+          * /fapi/v1/ticker/24hr          -> 24h quote volume
+          * /fapi/v1/ticker/bookTicker    -> bid/ask (spread_bps)
+
+        Endpoints that fail are tolerated silently -> the missing field
+        stays ``None`` so normalization records it as a placeholder.
+        """
+        if not symbols:
+            return []
+        wanted = {s.upper() for s in symbols}
+
+        premium_raw = self._safe_get("/fapi/v1/premiumIndex", None)
+        premium: dict[str, dict] = {}
+        if isinstance(premium_raw, list):
+            for row in premium_raw:
+                sym = row.get("symbol")
+                if sym in wanted:
+                    premium[sym] = row
+
+        vol_raw = self._safe_get("/fapi/v1/ticker/24hr", None)
+        vol_map: dict[str, dict] = {}
+        if isinstance(vol_raw, list):
+            for row in vol_raw:
+                sym = row.get("symbol")
+                if sym in wanted:
+                    vol_map[sym] = row
+
+        book_raw = self._safe_get("/fapi/v1/ticker/bookTicker", None)
+        book_map: dict[str, dict] = {}
+        if isinstance(book_raw, list):
+            for row in book_raw:
+                sym = row.get("symbol")
+                if sym in wanted:
+                    book_map[sym] = row
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[RawFundingEvent] = []
+        for sym in sorted(wanted):
+            p = premium.get(sym) or {}
+            v = vol_map.get(sym) or {}
+            b = book_map.get(sym) or {}
+
+            mark = _to_float(p.get("markPrice"))
+            index = _to_float(p.get("indexPrice"))
+            rate = _to_float(p.get("lastFundingRate"))
+            next_ft_ms = _to_float(p.get("nextFundingTime"))
+            next_ft_iso: str | None = None
+            if next_ft_ms is not None and next_ft_ms > 0:
+                next_ft_iso = datetime.fromtimestamp(
+                    next_ft_ms / 1000, tz=timezone.utc
+                ).isoformat()
+
+            vol = _to_float(v.get("quoteVolume"))
+
+            bid = _to_float(b.get("bidPrice"))
+            ask = _to_float(b.get("askPrice"))
+            spread_bps: float | None = None
+            if bid is not None and ask is not None and bid > 0 and ask >= bid:
+                mid = (bid + ask) / 2.0
+                if mid > 0:
+                    spread_bps = round((ask - bid) / mid * 10_000, 4)
+
+            oi_raw = self._safe_get("/fapi/v1/openInterest", {"symbol": sym})
+            oi: float | None = None
+            if isinstance(oi_raw, dict):
+                oi = _to_float(oi_raw.get("openInterest"))
+
+            # Only emit a row if we got at least ONE real field.
+            if all(x is None for x in (mark, index, oi, vol, spread_bps)) and rate is None:
+                continue
+            out.append(
+                RawFundingEvent(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    funding_rate=rate if rate is not None else 0.0,
+                    mark_price=mark,
+                    index_price=index,
+                    open_interest=oi,
+                    volume_24h=vol,
+                    bid_ask_spread_bps=spread_bps,
+                    next_funding_time=next_ft_iso,
+                    funding_interval_hours=self.default_funding_interval_hours,
+                    raw_payload={
+                        "source": "market_metrics_snapshot",
+                        "premium_index": p,
+                        "ticker_24h": v,
+                        "book_ticker": b,
+                        "open_interest": oi_raw if isinstance(oi_raw, dict) else None,
+                    },
+                )
+            )
+        return out

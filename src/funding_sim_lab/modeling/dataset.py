@@ -32,6 +32,13 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     "open_interest_short",
     "funding_interval_hours_long",
     "funding_interval_hours_short",
+    # v3 derived features — fully supported by dataset loader (NaN -> 0).
+    "open_interest_diff",
+    "open_interest_ratio",
+    "volume_ratio",
+    "mark_index_basis_long",
+    "mark_index_basis_short",
+    "basis_diff",
 )
 
 CLASSIFICATION_TARGETS: tuple[str, ...] = (

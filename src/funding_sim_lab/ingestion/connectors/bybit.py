@@ -218,3 +218,66 @@ class BybitReferenceConnector(HttpConnectorTemplate):
 
     def normalize_symbol(self, raw_symbol: str) -> str:
         return raw_symbol.upper()
+
+    # ---- market-metrics snapshot -------------------------------------------
+
+    def fetch_market_metrics(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+    ) -> list[RawFundingEvent]:
+        """Build one current-ts RawFundingEvent per symbol from /v5/market/tickers.
+
+        A single public call populates mark / index / OI / volume / spread /
+        funding_rate / next_funding_time. Any field missing from the ticker
+        row stays ``None`` so the normalizer records it as a placeholder.
+        """
+        if not symbols:
+            return []
+        tickers = self._fetch_ticker_map()
+        if not tickers:
+            return []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        wanted = {s.upper() for s in symbols}
+        out: list[RawFundingEvent] = []
+        for sym in sorted(wanted):
+            t = tickers.get(sym)
+            if not t:
+                continue
+            mark = _to_float(t.get("markPrice"))
+            index = _to_float(t.get("indexPrice"))
+            oi = _to_float(t.get("openInterest"))
+            vol = _to_float(t.get("turnover24h"))
+            if vol is None:
+                vol = _to_float(t.get("volume24h"))
+            rate = _to_float(t.get("fundingRate"))
+            bid = _to_float(t.get("bid1Price"))
+            ask = _to_float(t.get("ask1Price"))
+            spread_bps: float | None = None
+            if bid is not None and ask is not None and bid > 0 and ask >= bid:
+                mid = (bid + ask) / 2.0
+                if mid > 0:
+                    spread_bps = round((ask - bid) / mid * 10_000, 4)
+            next_ft_ms = _to_float(t.get("nextFundingTime"))
+            next_ft_iso: str | None = None
+            if next_ft_ms is not None and next_ft_ms > 0:
+                next_ft_iso = datetime.fromtimestamp(
+                    next_ft_ms / 1000, tz=timezone.utc
+                ).isoformat()
+            out.append(
+                RawFundingEvent(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    funding_rate=rate if rate is not None else 0.0,
+                    mark_price=mark,
+                    index_price=index,
+                    open_interest=oi,
+                    volume_24h=vol,
+                    bid_ask_spread_bps=spread_bps,
+                    next_funding_time=next_ft_iso,
+                    funding_interval_hours=self.default_funding_interval_hours,
+                    raw_payload={"source": "market_metrics_snapshot", "ticker": dict(t)},
+                )
+            )
+        return out

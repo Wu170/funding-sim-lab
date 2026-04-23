@@ -4,6 +4,7 @@ from typing import Optional
 import typer
 
 from funding_sim_lab.ingestion import backfill_funding as _backfill_funding
+from funding_sim_lab.ingestion import backfill_market_metrics as _backfill_market_metrics
 from funding_sim_lab.ingestion import list_connectors as _list_connectors
 from funding_sim_lab.ingestion import seed_mock_market_data
 from funding_sim_lab.ingestion.capabilities import list_capabilities
@@ -140,6 +141,36 @@ def backfill_funding_cmd(
     db_url = load_settings().app.db_url
     try:
         result = _backfill_funding(
+            db_url=db_url, exchange=exchange, symbols=collected, limit=limit
+        )
+    except KeyError as exc:
+        result = {"status": "error", "message": str(exc)}
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command(
+    "backfill-market-metrics",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": False},
+)
+def backfill_market_metrics_cmd(
+    ctx: typer.Context,
+    exchange: str = typer.Option(..., "--exchange"),
+    symbols: list[str] = typer.Option(..., "--symbols"),
+    limit: int = typer.Option(100, "--limit"),
+) -> None:
+    """Fetch a current-ts OI / ticker / volume / spread snapshot and persist
+    one canonical ``market_snapshots`` row per symbol.
+
+    Connectors that don't implement the snapshot return status=stub.
+    """
+    collected: list[str] = []
+    for raw in list(symbols) + list(ctx.args):
+        for part in str(raw).replace(",", " ").split():
+            if part:
+                collected.append(part)
+    db_url = load_settings().app.db_url
+    try:
+        result = _backfill_market_metrics(
             db_url=db_url, exchange=exchange, symbols=collected, limit=limit
         )
     except KeyError as exc:

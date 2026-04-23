@@ -240,3 +240,75 @@ class BitunixReferenceConnector(HttpConnectorTemplate):
 
     def normalize_symbol(self, raw_symbol: str) -> str:
         return raw_symbol.upper()
+
+    # ---- market-metrics snapshot -------------------------------------------
+
+    def fetch_market_metrics(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+    ) -> list[RawFundingEvent]:
+        """Build one current-ts RawFundingEvent per symbol from public endpoints.
+
+        Bitunix has no public open-interest, index-price or level-1 book
+        endpoints, so the snapshot only fills:
+          * mark_price     <- tickers.markPrice   (or current funding_rate row)
+          * volume_24h     <- tickers.quoteVol (fallback baseVol)
+          * funding_rate   <- funding_rate endpoint (fundingRate)
+          * next_funding_time / funding_interval_hours <- funding_rate endpoint
+
+        ``open_interest``, ``index_price`` and ``bid_ask_spread_bps`` stay
+        ``None`` -> normalization marks them as placeholders.
+        """
+        if not symbols:
+            return []
+        wanted = [s.upper() for s in symbols]
+        tickers = self._fetch_ticker_map()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[RawFundingEvent] = []
+        for sym in sorted(set(wanted)):
+            t = tickers.get(sym) or {}
+            info = self._fetch_current_funding(sym) or {}
+
+            mark = _to_float(t.get("markPrice"))
+            if mark is None:
+                mark = _to_float(info.get("markPrice"))
+            vol = _to_float(t.get("quoteVol"))
+            if vol is None:
+                vol = _to_float(t.get("baseVol"))
+            rate = _to_float(info.get("fundingRate"))
+            interval = None
+            try:
+                if info.get("fundingInterval") is not None:
+                    interval = int(info["fundingInterval"])
+            except (TypeError, ValueError):
+                pass
+            nft_ms = _to_float(info.get("nextFundingTime"))
+            next_ft_iso: str | None = None
+            if nft_ms is not None and nft_ms > 0:
+                next_ft_iso = datetime.fromtimestamp(
+                    nft_ms / 1000, tz=timezone.utc
+                ).isoformat()
+            if all(x is None for x in (mark, vol)) and rate is None:
+                continue
+            out.append(
+                RawFundingEvent(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    funding_rate=rate if rate is not None else 0.0,
+                    mark_price=mark,
+                    index_price=None,
+                    open_interest=None,
+                    volume_24h=vol,
+                    bid_ask_spread_bps=None,
+                    next_funding_time=next_ft_iso,
+                    funding_interval_hours=interval or self.default_funding_interval_hours,
+                    raw_payload={
+                        "source": "market_metrics_snapshot",
+                        "ticker": dict(t),
+                        "funding_rate": dict(info) if info else {},
+                    },
+                )
+            )
+        return out

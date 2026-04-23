@@ -23,6 +23,50 @@ def _spread_cost_bps(long_row: dict, short_row: dict) -> float:
     return round(spread + 2.0 * FEE_BPS_ONE_WAY, 6)
 
 
+def _mark_index_basis(row: dict) -> float | None:
+    """Return ``(mark - index) / index`` or ``None`` if index is unusable.
+
+    Kept distinct from ``premium`` (which the normalizer writes as 0.0 when
+    index was a placeholder) so downstream can tell "basis unknown" from
+    "basis measured at 0".
+    """
+    index = row.get("index_price")
+    mark = row.get("mark_price")
+    if index in (None, 0, 0.0) or mark is None:
+        return None
+    try:
+        return round((float(mark) - float(index)) / float(index), 8)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _open_interest_features(
+    long_row: dict, short_row: dict
+) -> tuple[float | None, float | None]:
+    oi_l = long_row.get("open_interest")
+    oi_s = short_row.get("open_interest")
+    if oi_l is None or oi_s is None:
+        return None, None
+    try:
+        oi_l_f = float(oi_l)
+        oi_s_f = float(oi_s)
+    except (TypeError, ValueError):
+        return None, None
+    diff = oi_l_f - oi_s_f
+    ratio: float | None = None
+    if oi_s_f > 0:
+        ratio = round(oi_l_f / oi_s_f, 8)
+    return round(diff, 6), ratio
+
+
+def _volume_ratio(long_row: dict, short_row: dict) -> float | None:
+    vs = float(short_row.get("volume_24h") or 0.0)
+    vl = float(long_row.get("volume_24h") or 0.0)
+    if vs <= 0 or vl <= 0:
+        return None
+    return round(vl / vs, 8)
+
+
 def build_pair_features(long_row: dict, short_row: dict) -> dict:
     """Build the *current-ts* feature block for a (long, short) pair."""
     long_rate = float(long_row["funding_rate"])
@@ -33,6 +77,13 @@ def build_pair_features(long_row: dict, short_row: dict) -> dict:
     funding_edge = short_rate - long_rate
     funding_diff = long_rate - short_rate
     premium_diff = float(long_row["premium"]) - float(short_row["premium"])
+    basis_long = _mark_index_basis(long_row)
+    basis_short = _mark_index_basis(short_row)
+    if basis_long is not None and basis_short is not None:
+        basis_diff = round(basis_long - basis_short, 8)
+    else:
+        basis_diff = None
+    oi_diff, oi_ratio = _open_interest_features(long_row, short_row)
     return {
         "ts": long_row["ts"],
         "canonical_symbol": long_row["canonical_symbol"],
@@ -60,6 +111,12 @@ def build_pair_features(long_row: dict, short_row: dict) -> dict:
         "open_interest_short": short_row.get("open_interest"),
         "funding_interval_hours_long": int(long_row.get("funding_interval_hours") or 8),
         "funding_interval_hours_short": int(short_row.get("funding_interval_hours") or 8),
+        "open_interest_diff": oi_diff,
+        "open_interest_ratio": oi_ratio,
+        "volume_ratio": _volume_ratio(long_row, short_row),
+        "mark_index_basis_long": basis_long,
+        "mark_index_basis_short": basis_short,
+        "basis_diff": basis_diff,
     }
 
 

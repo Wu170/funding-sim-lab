@@ -185,6 +185,14 @@ class TrainingSampleRow(Base):
     funding_interval_hours_long = Column(Integer, nullable=False, default=8)
     funding_interval_hours_short = Column(Integer, nullable=False, default=8)
 
+    # derived pair features (v3) — null when either side lacks the raw input
+    open_interest_diff = Column(Float, nullable=True)
+    open_interest_ratio = Column(Float, nullable=True)
+    volume_ratio = Column(Float, nullable=True)
+    mark_index_basis_long = Column(Float, nullable=True)
+    mark_index_basis_short = Column(Float, nullable=True)
+    basis_diff = Column(Float, nullable=True)
+
     # labels
     label_net_pnl_1_cycle = Column(Float, nullable=True)
     label_net_pnl_2_cycles = Column(Float, nullable=True)

@@ -1,7 +1,7 @@
 {
   "train_version": "baseline_v1",
   "target": "label_pnl_above_median_2_cycles",
-  "model_kind": "hgbt",
+  "model_kind": "logistic",
   "feature_columns": [
     "funding_rate_long",
     "funding_rate_short",
@@ -20,7 +20,13 @@
     "open_interest_long",
     "open_interest_short",
     "funding_interval_hours_long",
-    "funding_interval_hours_short"
+    "funding_interval_hours_short",
+    "open_interest_diff",
+    "open_interest_ratio",
+    "volume_ratio",
+    "mark_index_basis_long",
+    "mark_index_basis_short",
+    "basis_diff"
   ],
   "filters": {
     "min_quality_score": 0.25,
@@ -37,21 +43,21 @@
   "metrics": {
     "n_test": 15,
     "ml_metrics": {
-      "roc_auc": 0.5,
-      "pr_auc": 0.5195054945054945,
-      "accuracy": 0.5333,
-      "precision": 0.5,
-      "recall": 0.7143,
+      "roc_auc": 0.30357142857142855,
+      "pr_auc": 0.3986394557823129,
+      "accuracy": 0.4,
+      "precision": 0.375,
+      "recall": 0.4286,
       "positive_rate": 0.4667
     },
     "topk": [
       {
         "k": 10,
         "effective_k": 10,
-        "avg_pnl": -8.0042441,
-        "sum_pnl": -80.042441,
+        "avg_pnl": -8.1280659,
+        "sum_pnl": -81.280659,
         "positive_pnl_fraction": 0.0,
-        "classification_hit_rate": 0.5
+        "classification_hit_rate": 0.4
       },
       {
         "k": 20,
@@ -72,7 +78,7 @@
     ],
     "task": "classification"
   },
-  "model_path": "artifacts/models/label_pnl_above_median_2_cycles__hgbt__20260423T095924Z.joblib",
-  "summary_path": "artifacts/models/label_pnl_above_median_2_cycles__hgbt__20260423T095924Z.json",
-  "created_at": "20260423T095924Z"
+  "model_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T101819Z.joblib",
+  "summary_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T101819Z.json",
+  "created_at": "20260423T101819Z"
 }

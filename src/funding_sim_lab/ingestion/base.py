@@ -55,6 +55,33 @@ class ExchangeConnector(ABC):
     ) -> list[RawFundingEvent]:
         raise NotImplementedError(f"{self.exchange_name} does not provide index price history")
 
+    def fetch_market_metrics(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+    ) -> list[RawFundingEvent]:
+        """Return a **current-timestamp** market-metrics snapshot per symbol.
+
+        Connectors that can hit open-interest / ticker / book endpoints
+        emit one RawFundingEvent per symbol carrying as many of
+        ``mark_price``, ``index_price``, ``funding_rate``,
+        ``open_interest``, ``volume_24h`` and ``bid_ask_spread_bps`` as
+        they truly observe. Missing fields stay ``None`` so the
+        normalization layer correctly records placeholders.
+
+        Unlike ``fetch_funding_history``, which returns historical
+        rate-fixing events, this is a *point-in-time* view intended to
+        populate canonical ``market_snapshots`` with enriched pair-level
+        features (OI, volume, spread) that funding-history endpoints do
+        not expose.
+
+        ``limit`` is accepted for forward compatibility; current-snapshot
+        endpoints ignore it.
+        """
+        raise NotImplementedError(
+            f"{self.exchange_name} does not provide market-metrics snapshots"
+        )
+
     def normalize_symbol(self, raw_symbol: str) -> str:
         """Default identity normalization: concrete connectors can override."""
         return raw_symbol.upper()

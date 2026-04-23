@@ -167,6 +167,45 @@ funding-sim-lab training-quality-report
 
 `training-quality-report` 输出总数、high/medium/low 数量、每种 (long, short) pair 的平均质量、每个交易所在 long+short 两侧的平均质量排名，以及 real_real / mark_both / volume_both / open_interest_both / spread_both 计数。
 
+## 多交易所 Open Interest / Market Metrics 回补
+
+`funding history` endpoints 基本都不带 OI/volume/spread/mark/index。要让训练样本里真正出现"双边都有 OI/volume/mark/spread"的 pair，我们另外一条 pipeline 专门拉**当前时刻 (current-ts) 的市场指标快照**并写回 canonical `market_snapshots`：
+
+```bash
+funding-sim-lab backfill-market-metrics --exchange bybit   --symbols BTCUSDT ETHUSDT
+funding-sim-lab backfill-market-metrics --exchange binance --symbols BTCUSDT ETHUSDT
+funding-sim-lab backfill-market-metrics --exchange okx     --symbols BTCUSDT ETHUSDT
+funding-sim-lab backfill-market-metrics --exchange bitunix --symbols BTCUSDT ETHUSDT
+```
+
+各家真实拿到的字段（`list-connector-capabilities` 里的 `supports_*` 字段如实标注）：
+
+| exchange | OI current | OI history | mark/index | volume | spread | funding_rate |
+|---|---|---|---|---|---|---|
+| bybit   | ✅ 单次 `/v5/market/tickers` 全取 | ❌ | ✅/✅ | ✅ turnover24h | ✅ bid1/ask1 | ✅ |
+| binance | ✅ `/fapi/v1/openInterest` | ❌（未接 `/futures/data/openInterestHist`） | ✅ premiumIndex / ✅ | ✅ ticker/24hr | ✅ bookTicker | ✅ |
+| okx     | ✅ `/api/v5/public/open-interest` | ❌ | ✅ mark-price / ❌ 该端点没 idxPx | ✅ market/ticker | ✅ bidPx/askPx | ✅ |
+| bitunix | ❌ 无公开 OI 端点 | ❌ | ✅ / ❌ | ✅ quoteVol | ❌ 无公开盘口 | ✅ |
+
+**重要**：bitunix 的 OI / index / spread 如实保留为 `placeholder_fields_json` 里的 placeholder，**不伪造**。capability matrix 里 `bitunix.supports_open_interest_current=False`。
+
+### Schema 变化（v3）
+
+`training_samples` 新增 6 列派生特征（全部进入 `modeling.FEATURE_COLUMNS`）：
+
+- `open_interest_diff` = `oi_long - oi_short`
+- `open_interest_ratio` = `oi_long / oi_short`
+- `volume_ratio` = `volume_long / volume_short`
+- `mark_index_basis_long` = `(mark - index) / index`（index==0 时为 null）
+- `mark_index_basis_short` 同上
+- `basis_diff` = `basis_long - basis_short`
+
+任意一边原始字段缺失时该特征为 `null`，modeling loader 按 0 填充，不污染模型。
+
+### 已知结构性限制
+
+`backfill-market-metrics` 只能写**当前时刻**一条快照 —— 这些行**没有未来的 funding-history 行**当 label，因此会被 `build-training-samples` 的"drop rows where target is NULL"筛掉。想让 OI 真正进入训练矩阵，需要之一：(a) 让 metrics 的 ts 在后续 backfill 的 funding 历史里"被追上"（即等下一个 funding 周期），(b) 实现 OI **history** endpoints（`binance /futures/data/openInterestHist`、`bybit /v5/market/open-interest`、`okx /api/v5/rubik/stat/contracts/open-interest-history`）把整段历史填实。
+
 ## 训练一版 baseline 并评估 top-k 真实收益
 
 `modeling/` 模块里封装了最小可运行的 baseline 训练流水线。它从 `training_samples` 读取特征、按时间顺序切 80/20、用 `pair_quality_score` 作 `sample_weight`、训练 `LogisticRegression` 或 `HistGradientBoostingClassifier`，然后不仅输出 ROC/PR/accuracy，还会把样本按预测分数降序排序、看 **top-10 / 20 / 50** 的真实 `label_net_pnl_2_cycles` 平均值、正收益比例和分类命中率（这才是实际下单关心的指标）。

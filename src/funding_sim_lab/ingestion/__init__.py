@@ -12,7 +12,11 @@ from funding_sim_lab.ingestion.registry import (
     list_connectors,
     register_connector,
 )
-from funding_sim_lab.ingestion.service import backfill_funding, seed_mock_market_data
+from funding_sim_lab.ingestion.service import (
+    backfill_funding,
+    backfill_market_metrics,
+    seed_mock_market_data,
+)
 from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
 
 __all__ = [
@@ -20,6 +24,7 @@ __all__ = [
     "InstrumentInfo",
     "RawFundingEvent",
     "backfill_funding",
+    "backfill_market_metrics",
     "get_connector",
     "list_connectors",
     "register_connector",
