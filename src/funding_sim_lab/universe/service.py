@@ -264,13 +264,49 @@ def coverage_report(
     The report covers:
     - Universe counts (from ``symbol_universe``)
     - Training sample quality stats (from ``training_samples``)
-    - Per-exchange/symbol field coverage
+    - Per-symbol completeness (OI availability, quality bucket distribution)
+    - Per-pair OI dual-side availability rate
+    - Tail percentile stats (p95/p99 funding_edge_bps and label_net_pnl)
     """
-    from funding_sim_lab.storage.repository import training_quality_report
+    from funding_sim_lab.storage.repository import (
+        by_pair_tail_stats,
+        by_symbol_tail_stats,
+        training_quality_report,
+    )
 
     init_db(db_url)
     universe_counts = count_symbol_universe(db_url)
     quality = training_quality_report(db_url)
+
+    # --- per-symbol completeness from training_samples ---
+    # OI both-side rate per symbol
+    sym_oi: dict[str, dict[str, int]] = {}
+    for row in quality.get("by_symbol", []):
+        sym_oi[row["symbol"]] = {"count": row["count"]}
+
+    # Enrich with p99 stats from by_symbol_tail_stats
+    sym_tail = by_symbol_tail_stats(db_url, sort_by="p99_label_net_pnl_2_cycles", limit=200)
+    sym_tail_map = {r["symbol"]: r for r in sym_tail}
+
+    per_symbol_completeness = []
+    for row in quality.get("by_symbol", []):
+        sym = row["symbol"]
+        tail = sym_tail_map.get(sym, {})
+        per_symbol_completeness.append({
+            "symbol": sym,
+            "count": row["count"],
+            "avg_funding_edge_bps": row.get("avg_funding_edge_bps"),
+            "max_funding_edge_bps": row.get("max_funding_edge_bps"),
+            "p99_funding_edge_bps": tail.get("p99_funding_edge_bps"),
+            "p95_funding_edge_bps": tail.get("p95_funding_edge_bps"),
+            "p99_label_net_pnl_2_cycles": tail.get("p99_label_net_pnl_2_cycles"),
+            "p95_label_net_pnl_2_cycles": tail.get("p95_label_net_pnl_2_cycles"),
+            "positive_label_rate": tail.get("positive_label_rate"),
+            "top10_avg_pnl": tail.get("top10_avg_pnl"),
+        })
+
+    # --- per-pair OI both-side rate ---
+    pair_tail = by_pair_tail_stats(db_url, sort_by="p99_label_net_pnl_2_cycles", limit=100)
 
     now_iso = datetime.now(timezone.utc).isoformat()
     report: dict[str, Any] = {
@@ -285,6 +321,11 @@ def coverage_report(
             "by_bucket": quality["by_bucket"],
             "real_real_pairs": quality["real_real_pairs"],
             "has_open_interest_both": quality["has_open_interest_both"],
+            "oi_both_rate": (
+                round(quality["has_open_interest_both"] / quality["total"], 4)
+                if quality["total"]
+                else 0.0
+            ),
             "has_volume_both": quality["has_volume_both"],
             "has_spread_both": quality["has_spread_both"],
             "by_pair": quality["by_pair"],
@@ -295,6 +336,8 @@ def coverage_report(
             "per_exchange": universe_counts["per_exchange"],
             "exchange_count_distribution": universe_counts["exchange_count_distribution"],
         },
+        "per_symbol_completeness": per_symbol_completeness,
+        "per_pair_tail": pair_tail,
     }
 
     if save:

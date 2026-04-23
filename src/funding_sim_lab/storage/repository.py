@@ -964,3 +964,203 @@ def insert_coverage_report(db_url: str, report: dict) -> int:
         session.commit()
         return int(row.id)
 
+
+# ---------- tail opportunity helpers ----------
+
+
+def _pct(values: list[float], p: float) -> float | None:
+    """Linear-interpolation percentile (matches numpy default)."""
+    if not values:
+        return None
+    s = sorted(values)
+    idx = (p / 100.0) * (len(s) - 1)
+    lo = int(idx)
+    hi = min(lo + 1, len(s) - 1)
+    return round(s[lo] + (idx - lo) * (s[hi] - s[lo]), 6)
+
+
+def _top_k_avg(values: list[float], k: int = 10) -> float | None:
+    """Average of the top-k values (highest net_pnl)."""
+    if not values:
+        return None
+    top = sorted(values, reverse=True)[:k]
+    return round(sum(top) / len(top), 6)
+
+
+def _positive_rate(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    return round(sum(1 for v in values if v > 0) / len(values), 6)
+
+
+def _load_columns(
+    session,
+    group_cols: list,
+    extra_filter=None,
+) -> dict[tuple, dict[str, list[float]]]:
+    """Load funding_edge_bps and label_net_pnl_2_cycles grouped by *group_cols*.
+
+    Returns ``{group_key: {"edge": [...], "pnl": [...]}}``.
+    """
+    stmt = select(
+        *group_cols,
+        TrainingSampleRow.funding_edge_bps,
+        TrainingSampleRow.label_net_pnl_2_cycles,
+    )
+    if extra_filter is not None:
+        stmt = stmt.where(extra_filter)
+    rows = session.execute(stmt).all()
+
+    groups: dict[tuple, dict[str, list[float]]] = {}
+    n_cols = len(group_cols)
+    for row in rows:
+        key = tuple(row[:n_cols])
+        acc = groups.setdefault(key, {"edge": [], "pnl": []})
+        edge_val = row[n_cols]
+        pnl_val = row[n_cols + 1]
+        if edge_val is not None:
+            acc["edge"].append(float(edge_val))
+        if pnl_val is not None:
+            acc["pnl"].append(float(pnl_val))
+    return groups
+
+
+def _build_tail_record(key_dict: dict, edge: list[float], pnl: list[float]) -> dict:
+    """Compute all tail metrics for one group and return a merged dict."""
+    return {
+        **key_dict,
+        "sample_count": len(edge) or len(pnl),
+        "max_funding_edge_bps": round(max(edge), 6) if edge else None,
+        "p99_funding_edge_bps": _pct(edge, 99),
+        "p95_funding_edge_bps": _pct(edge, 95),
+        "max_label_net_pnl_2_cycles": round(max(pnl), 6) if pnl else None,
+        "p99_label_net_pnl_2_cycles": _pct(pnl, 99),
+        "p95_label_net_pnl_2_cycles": _pct(pnl, 95),
+        "positive_label_rate": _positive_rate(pnl),
+        "top10_avg_pnl": _top_k_avg(pnl, 10),
+    }
+
+
+def by_symbol_tail_stats(
+    db_url: str,
+    sort_by: str = "p99_label_net_pnl_2_cycles",
+    limit: int = 50,
+) -> list[dict]:
+    """Return per-symbol tail statistics from ``training_samples``.
+
+    Each row contains:
+    ``symbol``, ``sample_count``, ``max/p99/p95_funding_edge_bps``,
+    ``max/p99/p95_label_net_pnl_2_cycles``, ``positive_label_rate``,
+    ``top10_avg_pnl``.
+
+    Sorted descending by *sort_by* (default: p99_label_net_pnl_2_cycles).
+    """
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        groups = _load_columns(session, [TrainingSampleRow.canonical_symbol])
+
+    records = [
+        _build_tail_record({"symbol": key[0]}, v["edge"], v["pnl"])
+        for key, v in groups.items()
+    ]
+    records.sort(key=lambda r: (r.get(sort_by) or -1e9), reverse=True)
+    return records[:limit]
+
+
+def by_pair_tail_stats(
+    db_url: str,
+    sort_by: str = "p99_label_net_pnl_2_cycles",
+    limit: int = 50,
+) -> list[dict]:
+    """Return per-exchange-pair tail statistics.
+
+    Each row contains:
+    ``long_exchange``, ``short_exchange``, ``sample_count``,
+    ``max/p99/p95_funding_edge_bps``, ``max/p99/p95_label_net_pnl_2_cycles``,
+    ``positive_label_rate``, ``top10_avg_pnl``.
+
+    Sorted descending by *sort_by*.
+    """
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        groups = _load_columns(
+            session,
+            [TrainingSampleRow.long_exchange, TrainingSampleRow.short_exchange],
+        )
+
+    records = [
+        _build_tail_record(
+            {"long_exchange": key[0], "short_exchange": key[1]}, v["edge"], v["pnl"]
+        )
+        for key, v in groups.items()
+    ]
+    records.sort(key=lambda r: (r.get(sort_by) or -1e9), reverse=True)
+    return records[:limit]
+
+
+def by_symbol_pair_tail_stats(
+    db_url: str,
+    sort_by: str = "p99_label_net_pnl_2_cycles",
+    limit: int = 100,
+) -> list[dict]:
+    """Return per-(symbol, exchange-pair) tail statistics.
+
+    Each row contains:
+    ``symbol``, ``long_exchange``, ``short_exchange``, ``sample_count``,
+    ``max/p99/p95_funding_edge_bps``, ``max/p99/p95_label_net_pnl_2_cycles``,
+    ``positive_label_rate``, ``top10_avg_pnl``.
+
+    Sorted descending by *sort_by* (default: p99_label_net_pnl_2_cycles).
+    """
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        groups = _load_columns(
+            session,
+            [
+                TrainingSampleRow.canonical_symbol,
+                TrainingSampleRow.long_exchange,
+                TrainingSampleRow.short_exchange,
+            ],
+        )
+
+    records = [
+        _build_tail_record(
+            {
+                "symbol": key[0],
+                "long_exchange": key[1],
+                "short_exchange": key[2],
+            },
+            v["edge"],
+            v["pnl"],
+        )
+        for key, v in groups.items()
+    ]
+    records.sort(key=lambda r: (r.get(sort_by) or -1e9), reverse=True)
+    return records[:limit]
+
+
+def build_shortlist(
+    db_url: str,
+    top_k: int = 10,
+) -> dict:
+    """Build a shortlist of highest-opportunity symbol/pair/symbol+pair combos.
+
+    Uses ``p99_label_net_pnl_2_cycles`` as the primary signal to avoid
+    single-outlier distortion from ``max_*``.
+
+    Returns a dict with keys:
+    ``top_symbols``, ``top_pairs``, ``top_symbol_pairs``, each a list of
+    ``top_k`` records sorted descending by p99 pnl.
+    """
+    sym = by_symbol_tail_stats(db_url, sort_by="p99_label_net_pnl_2_cycles", limit=top_k)
+    pairs = by_pair_tail_stats(db_url, sort_by="p99_label_net_pnl_2_cycles", limit=top_k)
+    sym_pairs = by_symbol_pair_tail_stats(
+        db_url, sort_by="p99_label_net_pnl_2_cycles", limit=top_k
+    )
+    return {
+        "sort_by": "p99_label_net_pnl_2_cycles",
+        "top_symbols": sym,
+        "top_pairs": pairs,
+        "top_symbol_pairs": sym_pairs,
+    }
+

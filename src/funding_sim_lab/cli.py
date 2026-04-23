@@ -21,6 +21,10 @@ from funding_sim_lab.pipelines.backfill_universe import run_backfill_universe as
 from funding_sim_lab.pipelines.rollout import run_demo_rollout
 from funding_sim_lab.settings import load_settings
 from funding_sim_lab.storage.repository import (
+    build_shortlist,
+    by_pair_tail_stats,
+    by_symbol_pair_tail_stats,
+    by_symbol_tail_stats,
     count_market_snapshots,
     count_raw_funding_events,
     count_training_samples,
@@ -643,6 +647,56 @@ def coverage_report_cmd(
     """Print a coverage report: universe counts + training sample quality."""
     db_url = load_settings().app.db_url
     result = _coverage_report(db_url=db_url, report_name=report_name, save=save)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("tail-opportunity-report")
+def tail_opportunity_report_cmd(
+    sort_by: str = typer.Option(
+        "p99_label_net_pnl_2_cycles",
+        "--sort-by",
+        help=(
+            "Field to sort by. Options: p99_label_net_pnl_2_cycles, "
+            "max_label_net_pnl_2_cycles, p99_funding_edge_bps, "
+            "positive_label_rate, top10_avg_pnl."
+        ),
+    ),
+    top_k: int = typer.Option(
+        10,
+        "--top-k",
+        help="Number of top records to show per dimension.",
+    ),
+    shortlist: bool = typer.Option(
+        True,
+        "--shortlist/--no-shortlist",
+        help="Include shortlist (top symbols/pairs/symbol-pairs) in output.",
+    ),
+) -> None:
+    """Tail opportunity report: which symbol/pair/combo drives the fat tail.
+
+    Outputs three sections:
+      by_symbol       — per-symbol tail stats sorted by --sort-by
+      by_pair         — per exchange-pair tail stats sorted by --sort-by
+      by_symbol_pair  — per (symbol, exchange-pair) stats sorted by --sort-by
+
+    When --shortlist is enabled (default), also outputs a shortlist of the
+    top symbols, pairs, and combos by p99_label_net_pnl_2_cycles — intended
+    as the decision surface for whether to proceed with L2-depth data.
+    """
+    db_url = load_settings().app.db_url
+
+    result: dict = {
+        "sort_by": sort_by,
+        "top_k": top_k,
+        "by_symbol": by_symbol_tail_stats(db_url, sort_by=sort_by, limit=top_k),
+        "by_pair": by_pair_tail_stats(db_url, sort_by=sort_by, limit=top_k),
+        "by_symbol_pair": by_symbol_pair_tail_stats(db_url, sort_by=sort_by, limit=top_k),
+    }
+
+    if shortlist:
+        sl = build_shortlist(db_url, top_k=top_k)
+        result["shortlist"] = sl
+
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
