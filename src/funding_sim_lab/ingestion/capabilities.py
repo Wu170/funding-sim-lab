@@ -99,9 +99,23 @@ def _bootstrap() -> None:
         ),
         ConnectorCapability(
             exchange_name="bybit",
-            status="stub",
+            status="reference",
+            supports_funding_history=True,
+            supports_mark_price_history=False,
+            supports_index_price_history=False,
+            supports_instruments=True,
+            supports_open_interest=True,
+            supports_live_stream=False,
             funding_interval_mode="fixed",
-            notes="Stub.",
+            requires_auth=False,
+            notes=(
+                "Reference implementation: linear USDT/USDC perps via public "
+                "/v5/market/instruments-info, /v5/market/funding/history, and "
+                "/v5/market/tickers. Ticker enrichment (mark/index/OI/volume/"
+                "spread/next_funding_time) is attached to the LATEST event "
+                "per symbol only — older history rows keep those fields as "
+                "placeholders so we do not fake point-in-time values."
+            ),
         ),
         ConnectorCapability(
             exchange_name="bitget",

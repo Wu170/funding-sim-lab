@@ -51,11 +51,12 @@ def test_capability_lookup_and_assertion() -> None:
     assert get_capability("mock").supports_funding_history is True
     assert get_capability("okx").status == "reference"
     assert get_capability("okx").supports_funding_history is True
-    assert get_capability("bybit").status == "stub"
+    assert get_capability("bybit").status == "reference"
+    assert get_capability("bitget").status == "stub"
     ok, _ = assert_supports("mock", "funding_history")
     assert ok
-    ok, msg = assert_supports("bybit", "funding_history")
-    assert not ok and "bybit" in msg
+    ok, msg = assert_supports("bitget", "funding_history")
+    assert not ok and "bitget" in msg
     ok, msg = assert_supports("nonexistent", "funding_history")
     assert not ok
 
@@ -146,7 +147,7 @@ def test_backfill_funding_mock(empty_db_url: str) -> None:
 
 def test_backfill_funding_rejects_stub(empty_db_url: str) -> None:
     result = backfill_funding(
-        db_url=empty_db_url, exchange="bybit", symbols=["BTCUSDT"], limit=5
+        db_url=empty_db_url, exchange="bitget", symbols=["BTCUSDT"], limit=5
     )
     assert result["status"] == "unsupported"
     assert result["inserted_raw"] == 0

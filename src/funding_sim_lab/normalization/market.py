@@ -75,10 +75,27 @@ def normalize_funding_events(
         index = ev.index_price if ev.index_price is not None else mark
 
         premium = 0.0 if not index else round((mark - index) / index, 8)
-        # spread / volume / open_interest / next_funding_time are venue-optional.
-        placeholders.append("bid_ask_spread_bps")
-        placeholders.append("volume_24h")
-        placeholders.append("open_interest")
+
+        # Optional ticker-style enrichment. If the connector attached real
+        # values, use them and skip the placeholder marker.
+        if ev.bid_ask_spread_bps is None:
+            placeholders.append("bid_ask_spread_bps")
+            spread_bps = 0.0
+        else:
+            spread_bps = float(ev.bid_ask_spread_bps)
+
+        if ev.volume_24h is None:
+            placeholders.append("volume_24h")
+            volume_24h = 0.0
+        else:
+            volume_24h = float(ev.volume_24h)
+
+        if ev.open_interest is None:
+            placeholders.append("open_interest")
+            open_interest = None
+        else:
+            open_interest = float(ev.open_interest)
+
         if not ev.next_funding_time:
             placeholders.append("next_funding_time")
 
@@ -101,9 +118,9 @@ def normalize_funding_events(
                 mark_price=mark,
                 index_price=index,
                 premium=premium,
-                bid_ask_spread_bps=0.0,
-                volume_24h=0.0,
-                open_interest=None,
+                bid_ask_spread_bps=spread_bps,
+                volume_24h=volume_24h,
+                open_interest=open_interest,
                 next_funding_time=ev.next_funding_time or ev.ts,
                 source_type=source_type,
                 field_completeness_score=completeness,

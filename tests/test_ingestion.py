@@ -139,10 +139,10 @@ def test_backfill_funding_mock_end_to_end(temp_db_url: str) -> None:
 
 
 def test_backfill_funding_stub_reports_status(temp_db_url: str) -> None:
-    # `bybit` is a capability-declared stub: the framework short-circuits to
+    # `bitget` is a capability-declared stub: the framework short-circuits to
     # status=unsupported instead of invoking the connector.
     result = backfill_funding(
-        db_url=temp_db_url, exchange="bybit", symbols=["BTCUSDT"], limit=5
+        db_url=temp_db_url, exchange="bitget", symbols=["BTCUSDT"], limit=5
     )
     assert result["status"] == "unsupported"
     assert result["raw_inserted"] == 0

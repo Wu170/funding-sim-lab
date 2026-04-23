@@ -29,6 +29,12 @@ class RawFundingEvent(BaseModel):
 
     `raw_payload` keeps the original shape (exchange-private) so we can
     re-normalize later without re-fetching.
+
+    The ticker-style optional fields (``open_interest``, ``volume_24h``,
+    ``bid_ask_spread_bps``) are intentionally ``None`` by default: most
+    funding-history endpoints don't include them. Connectors that enrich
+    events with a separate ticker call can set them and the normalization
+    layer will skip the placeholder marker for those fields.
     """
 
     exchange: str
@@ -39,4 +45,7 @@ class RawFundingEvent(BaseModel):
     index_price: float | None = None
     next_funding_time: str | None = None
     funding_interval_hours: int = 8
+    open_interest: float | None = None
+    volume_24h: float | None = None
+    bid_ask_spread_bps: float | None = None
     raw_payload: dict[str, Any] = Field(default_factory=dict)

@@ -1,0 +1,220 @@
+"""Bybit v5 linear-perpetual connector — reference implementation.
+
+Subclass of :class:`HttpConnectorTemplate`. Uses the public ``/v5`` endpoints
+(no authentication required for these paths):
+
+* ``GET /v5/market/instruments-info?category=linear`` — instrument metadata
+* ``GET /v5/market/funding/history?category=linear&symbol=...`` — funding history
+* ``GET /v5/market/tickers?category=linear`` — ticker snapshot used to
+  opportunistically enrich the **latest** funding event per symbol with
+  mark / index / next-funding-time / volume / open-interest / spread.
+
+Design notes:
+
+* Bybit linear perpetual ``symbol`` is already the canonical form
+  (e.g. ``BTCUSDT``) — no symbol translation needed.
+* Funding history only returns rate + timestamp. Ticker fields are
+  *current-time* values, so we attach them **only to the latest event**
+  per symbol (the one whose ``fundingRateTimestamp`` is closest to ticker
+  time). Older events keep ``None`` for those fields so the normalization
+  layer correctly marks them as placeholders. This avoids pretending that
+  historical rows have accurate mark/volume/OI values.
+* Response wrapper: ``{"retCode": 0, "retMsg": "OK", "result": {...}, ...}``.
+
+HTTP I/O goes through ``_http_get``; tests monkeypatch it so the rest of
+the pipeline (normalize -> store -> ingestion_runs) can be exercised
+without the network.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from funding_sim_lab.ingestion.connectors.template import HttpConnectorTemplate
+from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
+
+
+def _to_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class BybitReferenceConnector(HttpConnectorTemplate):
+    exchange_name = "bybit"
+    base_url = "https://api.bybit.com"
+    default_funding_interval_hours = 8
+
+    # ---- HTTP hook ---------------------------------------------------------
+
+    def _http_get(self, path: str, params: dict | None = None) -> Any:
+        import json as _json
+        import urllib.parse
+        import urllib.request
+
+        url = self.base_url + path
+        if params:
+            url = url + "?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers={"User-Agent": "funding-sim-lab/0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+            return _json.loads(resp.read().decode("utf-8"))
+
+    # ---- endpoint config ---------------------------------------------------
+
+    def _instruments_endpoint(self) -> tuple[str, dict | None]:
+        return "/v5/market/instruments-info", {"category": "linear", "limit": 1000}
+
+    def _funding_history_endpoint(
+        self, symbol: str, limit: int, end_time: datetime | None
+    ) -> tuple[str, dict | None]:
+        params: dict[str, Any] = {
+            "category": "linear",
+            "symbol": symbol.upper(),
+            "limit": min(max(limit, 1), 200),
+        }
+        if end_time is not None:
+            params["endTime"] = int(end_time.timestamp() * 1000)
+        return "/v5/market/funding/history", params
+
+    def _tickers_endpoint(self) -> tuple[str, dict | None]:
+        return "/v5/market/tickers", {"category": "linear"}
+
+    # ---- parsers -----------------------------------------------------------
+
+    def _to_instruments(self, raw: Any) -> list[InstrumentInfo]:
+        if not isinstance(raw, dict):
+            return []
+        data = raw.get("result", {}).get("list", []) or []
+        out: list[InstrumentInfo] = []
+        for s in data:
+            if s.get("contractType") != "LinearPerpetual":
+                continue
+            quote = s.get("quoteCoin") or "USDT"
+            if quote not in ("USDT", "USDC"):
+                continue
+            symbol = s.get("symbol")
+            if not symbol:
+                continue
+            out.append(
+                InstrumentInfo(
+                    exchange=self.exchange_name,
+                    venue_symbol=symbol,
+                    canonical_symbol=symbol,  # Bybit linear symbols are already canonical.
+                    contract_type="perpetual",
+                    base_asset=s.get("baseCoin"),
+                    quote_asset=quote,
+                    settle_asset=s.get("settleCoin") or quote,
+                    funding_interval_hours=self.default_funding_interval_hours,
+                    is_active=(s.get("status") == "Trading"),
+                )
+            )
+        return out
+
+    def _to_raw_events(self, raw: Any, symbol: str) -> list[RawFundingEvent]:
+        if not isinstance(raw, dict):
+            return []
+        data = raw.get("result", {}).get("list", []) or []
+        out: list[RawFundingEvent] = []
+        for r in data:
+            try:
+                ts_ms = int(r["fundingRateTimestamp"])
+                rate = float(r["fundingRate"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            ts_iso = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).isoformat()
+            out.append(
+                RawFundingEvent(
+                    exchange=self.exchange_name,
+                    venue_symbol=symbol.upper(),
+                    ts=ts_iso,
+                    funding_rate=rate,
+                    funding_interval_hours=self.default_funding_interval_hours,
+                    raw_payload=dict(r),
+                )
+            )
+        return out
+
+    # ---- enrichment: attach ticker fields to the latest event --------------
+
+    def _fetch_ticker_map(self) -> dict[str, dict]:
+        """Return ``{symbol -> ticker_row}`` for all linear perpetuals."""
+        path, params = self._tickers_endpoint()
+        try:
+            raw = self._http_get(path, params)
+        except Exception:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        rows = raw.get("result", {}).get("list", []) or []
+        return {row.get("symbol"): row for row in rows if row.get("symbol")}
+
+    def fetch_funding_history(
+        self,
+        symbols: list[str],
+        limit: int = 100,
+        end_time: datetime | None = None,
+    ) -> list[RawFundingEvent]:
+        events = super().fetch_funding_history(symbols, limit=limit, end_time=end_time)
+        if not events:
+            return events
+        tickers = self._fetch_ticker_map()
+        if not tickers:
+            return events
+
+        # Find the latest event per symbol (by ISO ts).
+        latest_idx: dict[str, int] = {}
+        for i, ev in enumerate(events):
+            prev = latest_idx.get(ev.venue_symbol)
+            if prev is None or events[prev].ts < ev.ts:
+                latest_idx[ev.venue_symbol] = i
+
+        enriched: list[RawFundingEvent] = []
+        for i, ev in enumerate(events):
+            if latest_idx.get(ev.venue_symbol) != i:
+                enriched.append(ev)
+                continue
+            t = tickers.get(ev.venue_symbol)
+            if not t:
+                enriched.append(ev)
+                continue
+
+            mark = _to_float(t.get("markPrice"))
+            index = _to_float(t.get("indexPrice"))
+            oi = _to_float(t.get("openInterest"))
+            vol = _to_float(t.get("turnover24h"))
+            if vol is None:
+                vol = _to_float(t.get("volume24h"))
+            bid = _to_float(t.get("bid1Price"))
+            ask = _to_float(t.get("ask1Price"))
+            spread_bps: float | None = None
+            if bid is not None and ask is not None and bid > 0 and ask >= bid:
+                mid = (bid + ask) / 2.0
+                if mid > 0:
+                    spread_bps = round((ask - bid) / mid * 10_000, 4)
+
+            next_ft_ms = _to_float(t.get("nextFundingTime"))
+            next_ft_iso: str | None = None
+            if next_ft_ms is not None and next_ft_ms > 0:
+                next_ft_iso = datetime.fromtimestamp(
+                    next_ft_ms / 1000, tz=timezone.utc
+                ).isoformat()
+
+            enriched.append(
+                ev.model_copy(
+                    update={
+                        "mark_price": mark if mark is not None else ev.mark_price,
+                        "index_price": index if index is not None else ev.index_price,
+                        "open_interest": oi,
+                        "volume_24h": vol,
+                        "bid_ask_spread_bps": spread_bps,
+                        "next_funding_time": next_ft_iso or ev.next_funding_time,
+                    }
+                )
+            )
+        return enriched
+
+    def normalize_symbol(self, raw_symbol: str) -> str:
+        return raw_symbol.upper()
