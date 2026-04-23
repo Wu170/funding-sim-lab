@@ -710,6 +710,7 @@ def snapshot_depth_cmd(
     exchange: str = typer.Option(..., "--exchange", help="Exchange name (binance|okx|bybit|bitunix)."),
     symbols: list[str] = typer.Option(..., "--symbols", help="One or more canonical symbols."),
     levels: int = typer.Option(10, "--levels", help="Number of depth levels per side to fetch."),
+    debug: bool = typer.Option(False, "--debug", help="Include raw-payload debug info in output."),
 ) -> None:
     """Fetch and persist an L2 depth snapshot for the given exchange + symbols.
 
@@ -727,7 +728,8 @@ def snapshot_depth_cmd(
     db_url = load_settings().app.db_url
     try:
         result = _snapshot_orderbook_depth(
-            db_url=db_url, exchange=exchange, symbols=collected, levels=levels
+            db_url=db_url, exchange=exchange, symbols=collected, levels=levels,
+            debug=debug,
         )
     except KeyError as exc:
         result = {"status": "error", "message": str(exc)}
@@ -829,6 +831,9 @@ def evaluate_shortlist_depth_cmd(
             hist_p99_pnl = hist.get("p99_label_net_pnl_2_cycles") if hist else None
 
             # Run depth evaluation
+            long_parse_status = getattr(long_snap, "parse_status", "ok") if long_snap else "no_snapshot"
+            short_parse_status = getattr(short_snap, "parse_status", "ok") if short_snap else "no_snapshot"
+
             if long_snap and short_snap:
                 depth_eval = evaluate_pair_depth(
                     long_exchange=long_ex,
@@ -842,14 +847,40 @@ def evaluate_shortlist_depth_cmd(
                     target_notional=notional,
                     funding_edge_bps=hist_edge,
                 )
+                # If parse_status indicates an error, annotate infeasibility_reason
+                if not depth_eval.get("depth_feasible") and depth_eval.get("infeasibility_reason") in (
+                    None, "empty_long_orderbook", "empty_short_orderbook", "empty_orderbook_both_legs"
+                ):
+                    if long_parse_status != "ok" and short_parse_status != "ok":
+                        depth_eval["infeasibility_reason"] = (
+                            f"api_error_both_legs: long={getattr(long_snap,'parse_error','?')} "
+                            f"short={getattr(short_snap,'parse_error','?')}"
+                        )
+                    elif long_parse_status != "ok":
+                        depth_eval["infeasibility_reason"] = (
+                            f"long_api_error: {getattr(long_snap,'parse_error','?')}"
+                        )
+                    elif short_parse_status != "ok":
+                        depth_eval["infeasibility_reason"] = (
+                            f"short_api_error: {getattr(short_snap,'parse_error','?')}"
+                        )
             else:
+                # One or both snapshots missing entirely
+                if long_snap is None and short_snap is None:
+                    infeas = "missing_both_depth"
+                elif long_snap is None:
+                    infeas = "missing_long_depth"
+                else:
+                    infeas = "missing_short_depth"
                 depth_eval = {
                     "long_exchange": long_ex,
                     "short_exchange": short_ex,
                     "depth_feasible": False,
-                    "status": "no_depth_data",
+                    "infeasibility_reason": infeas,
                     "long_data_available": long_snap is not None,
+                    "long_parse_status": long_parse_status,
                     "short_data_available": short_snap is not None,
+                    "short_parse_status": short_parse_status,
                 }
 
             results.append({

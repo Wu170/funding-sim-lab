@@ -331,6 +331,11 @@ class BitunixReferenceConnector(HttpConnectorTemplate):
         Bitunix depth endpoint accepts ``symbol`` and ``limit`` (number
         of levels per side). Response has ``data.bids`` / ``data.asks``
         as [[price, qty], ...] lists.
+
+        The wrapper is ``{"code": 0, "data": {...}, "msg": "Success"}``.
+        Any non-zero code (rate limit, unknown symbol, etc.) is stored as
+        an error snapshot so failures are visible in the DB, rather than
+        silently producing a row with empty bids.
         """
         if not symbols:
             return []
@@ -343,10 +348,46 @@ class BitunixReferenceConnector(HttpConnectorTemplate):
                 {"symbol": sym, "limit": limit},
             )
             if not isinstance(raw, dict):
+                # Network failure or completely malformed response — skip
                 continue
+
+            # Check Bitunix API-level error code (rate limit, bad symbol, etc.)
+            api_code = raw.get("code")
+            if api_code is not None and int(api_code) != 0:
+                out.append(RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    bids=[],
+                    asks=[],
+                    levels_requested=levels,
+                    parse_status="api_error",
+                    parse_error=raw.get("msg") or f"code={api_code}",
+                    depth_source="none",
+                    raw_payload={"code": api_code, "msg": raw.get("msg")},
+                ))
+                continue
+
             data = raw.get("data") or {}
-            bids = [[float(p), float(q)] for p, q in data.get("bids", [])[:levels]]
-            asks = [[float(p), float(q)] for p, q in data.get("asks", [])[:levels]]
+            try:
+                bids = [[float(p), float(q)] for p, q in data.get("bids", [])[:levels]]
+                asks = [[float(p), float(q)] for p, q in data.get("asks", [])[:levels]]
+            except (TypeError, ValueError) as exc:
+                out.append(RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    bids=[],
+                    asks=[],
+                    levels_requested=levels,
+                    parse_status="parse_error",
+                    parse_error=str(exc),
+                    depth_source="none",
+                    raw_payload={"code": api_code, "data_keys": list(data.keys())},
+                ))
+                continue
+
+            parse_status = "ok" if (bids or asks) else "empty_response"
             out.append(
                 RawOrderbookSnapshot(
                     exchange=self.exchange_name,
@@ -355,6 +396,8 @@ class BitunixReferenceConnector(HttpConnectorTemplate):
                     bids=bids,
                     asks=asks,
                     levels_requested=levels,
+                    parse_status=parse_status,
+                    depth_source="l2_orderbook",
                     raw_payload={"ts": data.get("ts")},
                 )
             )

@@ -346,8 +346,35 @@ class RawOrderbookSnapshotRow(Base):
     ask_depth_notional_10 = Column(Float, nullable=True)
 
     raw_payload_json = Column(Text, nullable=False, default="{}")
+    # Parsing diagnostics — written by connectors on API / parse errors
+    parse_status = Column(String, nullable=False, default="ok")
+    parse_error = Column(String, nullable=True)
+    depth_source = Column(String, nullable=False, default="l2_orderbook")
+
+
+def _migrate_orderbook_columns(engine) -> None:
+    """Non-destructive ALTER TABLE for columns added after initial schema.
+
+    SQLite will raise if the column already exists; we swallow that error so
+    this function is safe to call on both fresh and existing databases.
+    """
+    from sqlalchemy import text
+
+    new_cols = [
+        "ALTER TABLE raw_orderbook_snapshots ADD COLUMN parse_status TEXT DEFAULT 'ok'",
+        "ALTER TABLE raw_orderbook_snapshots ADD COLUMN parse_error TEXT",
+        "ALTER TABLE raw_orderbook_snapshots ADD COLUMN depth_source TEXT DEFAULT 'l2_orderbook'",
+    ]
+    with engine.connect() as conn:
+        for sql in new_cols:
+            try:
+                conn.execute(text(sql))
+                conn.commit()
+            except Exception:
+                pass  # column already exists
 
 
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)
+    _migrate_orderbook_columns(engine)

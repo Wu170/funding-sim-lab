@@ -1030,6 +1030,9 @@ def insert_orderbook_snapshots(
             "bid_depth_notional_10": _depth_notional(bids, 10),
             "ask_depth_notional_10": _depth_notional(asks, 10),
             "raw_payload_json": json.dumps(snap.raw_payload),
+            "parse_status": getattr(snap, "parse_status", "ok"),
+            "parse_error": getattr(snap, "parse_error", None),
+            "depth_source": getattr(snap, "depth_source", "l2_orderbook"),
         })
     if not rows:
         return 0
@@ -1080,6 +1083,9 @@ def fetch_latest_orderbook_snapshots(
             "ask_depth_notional_10": r.ask_depth_notional_10,
             "bids_json": r.bids_json,
             "asks_json": r.asks_json,
+            "parse_status": getattr(r, "parse_status", "ok"),
+            "parse_error": getattr(r, "parse_error", None),
+            "depth_source": getattr(r, "depth_source", "l2_orderbook"),
         }
         for r in rows
     ]

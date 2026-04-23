@@ -246,6 +246,26 @@ def evaluate_pair_depth(
         not long_fill.insufficient_depth and not short_fill.insufficient_depth
     )
 
+    # Compute infeasibility reason for easy diagnosis
+    infeasibility_reason: str | None = None
+    if not depth_feasible:
+        long_empty = not long_asks
+        short_empty = not short_bids
+        long_insuf = long_fill.insufficient_depth
+        short_insuf = short_fill.insufficient_depth
+        if long_empty and short_empty:
+            infeasibility_reason = "empty_orderbook_both_legs"
+        elif long_empty:
+            infeasibility_reason = "empty_long_orderbook"
+        elif short_empty:
+            infeasibility_reason = "empty_short_orderbook"
+        elif long_insuf and short_insuf:
+            infeasibility_reason = "insufficient_depth_both_legs"
+        elif long_insuf:
+            infeasibility_reason = "insufficient_long_depth"
+        else:
+            infeasibility_reason = "insufficient_short_depth"
+
     # Depth-adjusted expected pnl (rough estimate):
     # funding_edge_bps minus all entry costs (one-way, so we multiply edge by
     # the number of cycles we hold, but here we just show per-cycle estimate)
@@ -260,6 +280,7 @@ def evaluate_pair_depth(
         "short_venue_symbol": short_venue_symbol,
         "target_notional": target_notional,
         "depth_feasible": depth_feasible,
+        "infeasibility_reason": infeasibility_reason,
         "funding_edge_bps": funding_edge_bps,
         "total_entry_cost_bps": round(total_entry_cost_bps, 4),
         "depth_adjusted_pnl_bps": depth_adjusted_pnl_bps,

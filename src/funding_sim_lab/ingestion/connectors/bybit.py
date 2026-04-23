@@ -349,6 +349,9 @@ class BybitReferenceConnector(HttpConnectorTemplate):
         """Fetch current L2 depth via /v5/market/orderbook.
 
         Bybit supports limit 1–200 for linear perpetuals.
+        Response wrapper: ``{"retCode": 0, "retMsg": "OK", "result": {...}}``.
+        A non-zero ``retCode`` (e.g. rate limit or bad symbol) results in an
+        error snapshot so failures are recorded in the DB.
         """
         if not symbols:
             return []
@@ -362,9 +365,43 @@ class BybitReferenceConnector(HttpConnectorTemplate):
             )
             if not isinstance(raw, dict):
                 continue
+
+            ret_code = raw.get("retCode")
+            if ret_code is not None and int(ret_code) != 0:
+                out.append(RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    bids=[],
+                    asks=[],
+                    levels_requested=levels,
+                    parse_status="api_error",
+                    parse_error=raw.get("retMsg") or f"retCode={ret_code}",
+                    depth_source="none",
+                    raw_payload={"retCode": ret_code, "retMsg": raw.get("retMsg")},
+                ))
+                continue
+
             result = raw.get("result") or {}
-            bids = [[float(p), float(q)] for p, q in result.get("b", [])[:levels]]
-            asks = [[float(p), float(q)] for p, q in result.get("a", [])[:levels]]
+            try:
+                bids = [[float(p), float(q)] for p, q in result.get("b", [])[:levels]]
+                asks = [[float(p), float(q)] for p, q in result.get("a", [])[:levels]]
+            except (TypeError, ValueError) as exc:
+                out.append(RawOrderbookSnapshot(
+                    exchange=self.exchange_name,
+                    venue_symbol=sym,
+                    ts=now_iso,
+                    bids=[],
+                    asks=[],
+                    levels_requested=levels,
+                    parse_status="parse_error",
+                    parse_error=str(exc),
+                    depth_source="none",
+                    raw_payload={"retCode": ret_code},
+                ))
+                continue
+
+            parse_status = "ok" if (bids or asks) else "empty_response"
             out.append(
                 RawOrderbookSnapshot(
                     exchange=self.exchange_name,
@@ -373,6 +410,8 @@ class BybitReferenceConnector(HttpConnectorTemplate):
                     bids=bids,
                     asks=asks,
                     levels_requested=levels,
+                    parse_status=parse_status,
+                    depth_source="l2_orderbook",
                     raw_payload={"seq": result.get("seq"), "ts": result.get("ts")},
                 )
             )

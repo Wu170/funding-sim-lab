@@ -434,6 +434,7 @@ def snapshot_orderbook_depth(
     symbols: list[str],
     levels: int = 10,
     connector: ExchangeConnector | None = None,
+    debug: bool = False,
 ) -> dict:
     """Fetch a current L2 depth snapshot, persist to raw_orderbook_snapshots,
     and return a summary dict.
@@ -511,7 +512,7 @@ def snapshot_orderbook_depth(
             total = sum(p * q for p, q in levels_list[:n])
             return round(total, 2)
 
-        per_symbol.append({
+        entry: dict = {
             "venue_symbol": snap.venue_symbol,
             "ts": snap.ts,
             "best_bid": best_bid,
@@ -519,13 +520,26 @@ def snapshot_orderbook_depth(
             "spread_bps": spread_bps,
             "bid_levels": len(bids),
             "ask_levels": len(asks),
+            "parse_status": getattr(snap, "parse_status", "ok"),
+            "parse_error": getattr(snap, "parse_error", None),
+            "depth_source": getattr(snap, "depth_source", "l2_orderbook"),
             "bid_depth_notional_1": _notional(bids, 1),
             "ask_depth_notional_1": _notional(asks, 1),
             "bid_depth_notional_5": _notional(bids, 5),
             "ask_depth_notional_5": _notional(asks, 5),
             "bid_depth_notional_10": _notional(bids, 10),
             "ask_depth_notional_10": _notional(asks, 10),
-        })
+        }
+        if debug:
+            # Include a summary of the raw payload to help diagnose connector issues
+            payload = snap.raw_payload or {}
+            entry["debug_info"] = {
+                "raw_payload_keys": list(payload.keys()),
+                "raw_payload_summary": {k: str(v)[:120] for k, v in list(payload.items())[:5]},
+                "bids_raw_len": len(bids),
+                "asks_raw_len": len(asks),
+            }
+        per_symbol.append(entry)
 
     return {
         "exchange": conn.exchange_name,

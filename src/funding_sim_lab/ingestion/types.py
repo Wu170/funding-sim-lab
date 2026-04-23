@@ -67,6 +67,10 @@ class RawOrderbookSnapshot(BaseModel):
     asks: list[list[float]]  # [[price, qty], ...]  best-first
     levels_requested: int = 10
     raw_payload: dict[str, Any] = Field(default_factory=dict)
+    # Parsing diagnostics — populated by connectors when API errors occur
+    parse_status: str = "ok"  # "ok" | "api_error" | "empty_response" | "parse_error"
+    parse_error: str | None = None   # human-readable reason when parse_status != "ok"
+    depth_source: str = "l2_orderbook"  # "l2_orderbook" | "none"
 
 
 class RawOpenInterestPoint(BaseModel):
