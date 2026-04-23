@@ -17,6 +17,7 @@ from funding_sim_lab.ingestion import seed_mock_market_data
 from funding_sim_lab.ingestion.capabilities import list_capabilities
 from funding_sim_lab.modeling.train import evaluate_baseline as _evaluate_baseline
 from funding_sim_lab.modeling.train import train_baseline as _train_baseline
+from funding_sim_lab.pipelines.backfill_universe import run_backfill_universe as _run_backfill_universe
 from funding_sim_lab.pipelines.rollout import run_demo_rollout
 from funding_sim_lab.settings import load_settings
 from funding_sim_lab.storage.repository import (
@@ -30,6 +31,15 @@ from funding_sim_lab.storage.repository import (
     training_quality_report,
 )
 from funding_sim_lab.training import build_training_samples
+from funding_sim_lab.universe import (
+    build_universe_summary as _build_universe_summary,
+    coverage_report as _coverage_report,
+    sync_universe as _sync_universe,
+)
+from funding_sim_lab.universe.service import (
+    REAL_EXCHANGES,
+    select_backfill_symbols as _select_backfill_symbols,
+)
 
 
 app = typer.Typer(help="Funding simulation lab CLI")
@@ -464,6 +474,147 @@ def compare_cost_profiles_cmd(
             indent=2,
         )
     )
+
+
+@app.command("sync-universe")
+def sync_universe_cmd(
+    exchanges: Optional[list[str]] = typer.Option(
+        None, "--exchanges",
+        help="Exchanges to sync. Defaults to all four real exchanges.",
+    ),
+    usdt_only: bool = typer.Option(
+        True, "--usdt-only/--no-usdt-only",
+        help="Keep only USDT-denominated perpetuals.",
+    ),
+) -> None:
+    """Fetch instruments from real connectors and update the symbol_universe table."""
+    db_url = load_settings().app.db_url
+    result = _sync_universe(
+        db_url=db_url,
+        exchanges=list(exchanges) if exchanges else None,
+        prioritize_usdt=usdt_only,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("show-universe")
+def show_universe_cmd(
+    min_exchange_count: int = typer.Option(
+        2, "--min-exchange-count",
+        help="Minimum number of exchanges a symbol must appear on.",
+    ),
+    limit: int = typer.Option(30, "--limit", help="Maximum symbols to display."),
+) -> None:
+    """Show canonical symbols shared across multiple exchanges."""
+    db_url = load_settings().app.db_url
+    result = _build_universe_summary(
+        db_url=db_url,
+        min_exchange_count=min_exchange_count,
+        limit=limit,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command(
+    "backfill-universe",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": False},
+)
+def backfill_universe_cmd(
+    ctx: typer.Context,
+    days: int = typer.Option(30, "--days", help="Approximate history window in days."),
+    symbols_limit: int = typer.Option(
+        20, "--symbols-limit",
+        help="Maximum number of symbols to backfill (sorted by priority whitelist).",
+    ),
+    min_exchange_count: int = typer.Option(
+        2, "--min-exchange-count",
+        help="Minimum exchanges a symbol must share to be selected.",
+    ),
+    exchanges: Optional[list[str]] = typer.Option(
+        None, "--exchanges",
+        help="Exchanges to backfill. Defaults to all four real exchanges.",
+    ),
+    include_market_metrics: bool = typer.Option(
+        True, "--include-market-metrics/--no-market-metrics",
+    ),
+    include_open_interest: bool = typer.Option(
+        True, "--include-open-interest/--no-open-interest",
+    ),
+    alignment_tolerance_seconds: int = typer.Option(
+        3600, "--alignment-tolerance-seconds",
+    ),
+    symbols_override: Optional[list[str]] = typer.Option(
+        None, "--symbols",
+        help="Override auto-selected symbols with an explicit list.",
+    ),
+) -> None:
+    """Batch-backfill funding / metrics / OI for the shared symbol universe.
+
+    Symbols are auto-selected from the universe DB (run sync-universe first),
+    sorted by the priority whitelist, capped at --symbols-limit.
+    """
+    db_url = load_settings().app.db_url
+    target_exchanges = [e.lower() for e in (list(exchanges) if exchanges else REAL_EXCHANGES)]
+
+    if symbols_override:
+        collected: list[str] = []
+        for raw in list(symbols_override) + list(ctx.args):
+            for part in str(raw).replace(",", " ").split():
+                if part:
+                    collected.append(part)
+        selected_symbols = collected
+    else:
+        selected_symbols = _select_backfill_symbols(
+            db_url=db_url,
+            min_exchange_count=min_exchange_count,
+            symbols_limit=symbols_limit,
+            exchanges=target_exchanges,
+        )
+
+    if not selected_symbols:
+        typer.echo(
+            json.dumps(
+                {
+                    "error": "No symbols found. Run `sync-universe` first, then retry.",
+                    "symbols_limit": symbols_limit,
+                    "min_exchange_count": min_exchange_count,
+                },
+                indent=2,
+            )
+        )
+        raise typer.Exit(code=1)
+
+    typer.echo(
+        f"[backfill-universe] Selected {len(selected_symbols)} symbols "
+        f"across {len(target_exchanges)} exchanges ({days}d window)"
+    )
+
+    def _progress(step: str, exchange: str, detail: str) -> None:
+        typer.echo(f"  [{exchange}] {step}: {detail}")
+
+    summary = _run_backfill_universe(
+        db_url=db_url,
+        symbols=selected_symbols,
+        exchanges=target_exchanges,
+        days=days,
+        include_market_metrics=include_market_metrics,
+        include_open_interest=include_open_interest,
+        alignment_tolerance_seconds=alignment_tolerance_seconds,
+        progress_callback=_progress,
+    )
+    summary["selected_symbols"] = selected_symbols
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+@app.command("coverage-report")
+def coverage_report_cmd(
+    report_name: str = typer.Option("default", "--report-name"),
+    save: bool = typer.Option(True, "--save/--no-save", help="Persist the report to DB."),
+) -> None:
+    """Print a coverage report: universe counts + training sample quality."""
+    db_url = load_settings().app.db_url
+    result = _coverage_report(db_url=db_url, report_name=report_name, save=save)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

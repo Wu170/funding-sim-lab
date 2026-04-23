@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session
 from funding_sim_lab.data.snapshot import MarketSnapshot
 from funding_sim_lab.ingestion.types import InstrumentInfo, RawFundingEvent
 from funding_sim_lab.storage.schema import (
+    CoverageReportRow,
     ExchangeInstrumentRow,
     IngestionRunRow,
     MarketSnapshotRow,
     RawFundingEventRow,
     RawOpenInterestEventRow,
+    SymbolUniverseRow,
     TrainingSampleRow,
 )
 
@@ -25,14 +27,22 @@ def _engine(db_url: str):
 
 
 def _insert_ignore(session: Session, table, rows: list[dict]) -> int:
-    """Dialect-aware 'insert or ignore' for SQLite; row-by-row fallback elsewhere."""
+    """Dialect-aware 'insert or ignore' for SQLite; chunks to stay within the
+    SQLITE_LIMIT_VARIABLE_NUMBER (32766 in SQLite ≥ 3.32, 999 earlier)."""
     if not rows:
         return 0
     bind = session.get_bind()
     if bind is not None and bind.dialect.name == "sqlite":
-        stmt = sqlite_insert(table).values(rows).prefix_with("OR IGNORE")
-        result = session.execute(stmt)
-        return int(result.rowcount or 0)
+        # Compute safe chunk size: floor(32000 / n_cols), min 1
+        n_cols = max(1, len(rows[0]))
+        chunk_size = max(1, 32000 // n_cols)
+        total = 0
+        for i in range(0, len(rows), chunk_size):
+            chunk = rows[i : i + chunk_size]
+            stmt = sqlite_insert(table).values(chunk).prefix_with("OR IGNORE")
+            result = session.execute(stmt)
+            total += int(result.rowcount or 0)
+        return total
     inserted = 0
     for r in rows:
         try:
@@ -732,3 +742,157 @@ def training_quality_report(db_url: str) -> dict:
             "by_exchange_side": by_exchange_side,
             "quality_version": version,
         }
+
+
+# ---------- symbol universe ----------
+
+
+def upsert_symbol_universe(db_url: str, rows: list[dict]) -> int:
+    """Insert or replace symbol_universe rows (keyed on exchange + venue_symbol)."""
+    if not rows:
+        return 0
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        bind = session.get_bind()
+        if bind is not None and bind.dialect.name == "sqlite":
+            stmt = (
+                sqlite_insert(SymbolUniverseRow)
+                .values(rows)
+                .prefix_with("OR REPLACE")
+            )
+            result = session.execute(stmt)
+            session.commit()
+            return int(result.rowcount or 0)
+        # Fallback: upsert row by row
+        inserted = 0
+        for r in rows:
+            existing = session.execute(
+                select(SymbolUniverseRow).where(
+                    SymbolUniverseRow.exchange == r["exchange"],
+                    SymbolUniverseRow.venue_symbol == r["venue_symbol"],
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                session.add(SymbolUniverseRow(**r))
+                inserted += 1
+            else:
+                for k, v in r.items():
+                    if k != "id":
+                        setattr(existing, k, v)
+        session.commit()
+    return inserted
+
+
+def fetch_symbol_universe(
+    db_url: str,
+    exchange: str | None = None,
+    min_exchange_count: int = 1,
+    active_only: bool = True,
+    limit: int = 500,
+) -> list[dict]:
+    """Return symbol_universe rows, optionally filtered.
+
+    ``min_exchange_count`` filters to symbols that appear on at least that
+    many exchanges.
+    """
+    from sqlalchemy import func as _func
+
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        if min_exchange_count > 1:
+            # Find canonical symbols that appear on >= N exchanges
+            sub = (
+                select(SymbolUniverseRow.canonical_symbol)
+                .where(SymbolUniverseRow.is_active.is_(True) if active_only else True)
+                .group_by(SymbolUniverseRow.canonical_symbol)
+                .having(_func.count(SymbolUniverseRow.exchange) >= min_exchange_count)
+                .subquery()
+            )
+            stmt = select(SymbolUniverseRow).where(
+                SymbolUniverseRow.canonical_symbol.in_(
+                    select(sub.c.canonical_symbol)
+                )
+            )
+        else:
+            stmt = select(SymbolUniverseRow)
+        if exchange:
+            stmt = stmt.where(SymbolUniverseRow.exchange == exchange.lower())
+        if active_only:
+            stmt = stmt.where(SymbolUniverseRow.is_active.is_(True))
+        stmt = stmt.order_by(
+            SymbolUniverseRow.canonical_symbol.asc(),
+            SymbolUniverseRow.exchange.asc(),
+        ).limit(limit)
+        result = session.execute(stmt).scalars().all()
+        return [
+            {
+                "id": r.id,
+                "canonical_symbol": r.canonical_symbol,
+                "exchange": r.exchange,
+                "venue_symbol": r.venue_symbol,
+                "is_perpetual": bool(r.is_perpetual),
+                "is_active": bool(r.is_active),
+                "quote_asset": r.quote_asset,
+                "base_asset": r.base_asset,
+                "settle_asset": r.settle_asset,
+                "last_seen_at": r.last_seen_at,
+            }
+            for r in result
+        ]
+
+
+def count_symbol_universe(db_url: str) -> dict:
+    """Return per-exchange counts + shared-symbol counts."""
+    from collections import Counter
+    from sqlalchemy import func as _func
+
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        total_rows = session.query(SymbolUniverseRow).count()
+
+        per_exchange = session.execute(
+            select(SymbolUniverseRow.exchange, _func.count(SymbolUniverseRow.id))
+            .where(SymbolUniverseRow.is_active.is_(True))
+            .group_by(SymbolUniverseRow.exchange)
+        ).all()
+
+        # Count exchanges per canonical_symbol
+        rows = session.execute(
+            select(SymbolUniverseRow.canonical_symbol, SymbolUniverseRow.exchange)
+            .where(SymbolUniverseRow.is_active.is_(True))
+        ).all()
+
+    sym_exchanges: dict[str, set[str]] = {}
+    for sym, exch in rows:
+        sym_exchanges.setdefault(sym, set()).add(exch)
+
+    exchange_counts = Counter(len(v) for v in sym_exchanges.values())
+    shared_2plus = sum(1 for v in sym_exchanges.values() if len(v) >= 2)
+    shared_3plus = sum(1 for v in sym_exchanges.values() if len(v) >= 3)
+
+    return {
+        "total_rows": total_rows,
+        "total_symbols": len(sym_exchanges),
+        "shared_symbol_count_2plus": shared_2plus,
+        "shared_symbol_count_3plus": shared_3plus,
+        "per_exchange": {ex: int(n) for ex, n in per_exchange},
+        "exchange_count_distribution": dict(exchange_counts),
+    }
+
+
+def insert_coverage_report(db_url: str, report: dict) -> int:
+    engine = _engine(db_url)
+    row = CoverageReportRow(
+        report_name=report.get("report_name", "default"),
+        generated_at=report.get("generated_at", datetime.now(timezone.utc).isoformat()),
+        exchange_count=int(report.get("exchange_count", 0)),
+        symbol_count=int(report.get("symbol_count", 0)),
+        shared_symbol_count_2plus=int(report.get("shared_symbol_count_2plus", 0)),
+        shared_symbol_count_3plus=int(report.get("shared_symbol_count_3plus", 0)),
+        details_json=json.dumps(report.get("details", {})),
+    )
+    with Session(engine) as session:
+        session.add(row)
+        session.commit()
+        return int(row.id)
+

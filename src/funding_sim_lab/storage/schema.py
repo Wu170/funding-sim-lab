@@ -271,6 +271,46 @@ class TrainingSampleRow(Base):
     quality_reason_json = Column(Text, nullable=True)
 
 
+class SymbolUniverseRow(Base):
+    """Per-exchange instrument row for universe management.
+
+    Updated by `sync-universe`; differs from `exchange_instruments` by
+    tracking ``last_seen_at`` and by being the authoritative source for
+    the universe-expansion CLI.
+    """
+
+    __tablename__ = "symbol_universe"
+    __table_args__ = (
+        UniqueConstraint("exchange", "venue_symbol", name="uq_symbol_universe_exch_vsym"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    canonical_symbol = Column(String, index=True, nullable=False)
+    exchange = Column(String, index=True, nullable=False)
+    venue_symbol = Column(String, nullable=False)
+    is_perpetual = Column(Boolean, nullable=False, default=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    quote_asset = Column(String, nullable=True)
+    base_asset = Column(String, nullable=True)
+    settle_asset = Column(String, nullable=True)
+    last_seen_at = Column(String, nullable=False)
+
+
+class CoverageReportRow(Base):
+    """Aggregate coverage snapshot written by `coverage-report`."""
+
+    __tablename__ = "coverage_reports"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    report_name = Column(String, nullable=False)
+    generated_at = Column(String, nullable=False, index=True)
+    exchange_count = Column(Integer, nullable=False, default=0)
+    symbol_count = Column(Integer, nullable=False, default=0)
+    shared_symbol_count_2plus = Column(Integer, nullable=False, default=0)
+    shared_symbol_count_3plus = Column(Integer, nullable=False, default=0)
+    details_json = Column(Text, nullable=True)
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)

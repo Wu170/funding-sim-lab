@@ -1,0 +1,90 @@
+{
+  "train_version": "baseline_v1",
+  "target": "label_pnl_above_median_2_cycles",
+  "model_kind": "logistic",
+  "feature_columns": [
+    "funding_rate_long",
+    "funding_rate_short",
+    "funding_edge",
+    "funding_edge_bps",
+    "premium_long",
+    "premium_short",
+    "premium_diff",
+    "mark_price_long",
+    "mark_price_short",
+    "index_price_long",
+    "index_price_short",
+    "spread_cost_bps_est",
+    "volume_24h_long",
+    "volume_24h_short",
+    "open_interest_long",
+    "open_interest_short",
+    "funding_interval_hours_long",
+    "funding_interval_hours_short",
+    "open_interest_diff",
+    "open_interest_ratio",
+    "volume_ratio",
+    "mark_index_basis_long",
+    "mark_index_basis_short",
+    "basis_diff",
+    "oi_change_1h_long",
+    "oi_change_1h_short",
+    "oi_change_diff_1h",
+    "oi_change_8h_long",
+    "oi_change_8h_short",
+    "oi_change_diff_8h"
+  ],
+  "filters": {
+    "min_quality_score": 0.25,
+    "quality_bucket": null,
+    "real_real_only": true
+  },
+  "use_sample_weight": true,
+  "n_total": 8056,
+  "n_train": 6444,
+  "n_test": 1612,
+  "train_positive_rate": 0.4803,
+  "test_positive_rate": 0.4969,
+  "train_weight_sum": 2431.5648,
+  "metrics": {
+    "n_test": 1612,
+    "ml_metrics": {
+      "roc_auc": 0.684074007367486,
+      "pr_auc": 0.6602676353281123,
+      "accuracy": 0.6297,
+      "precision": 0.6386,
+      "recall": 0.5868,
+      "positive_rate": 0.4969
+    },
+    "topk": [
+      {
+        "k": 10,
+        "effective_k": 10,
+        "avg_pnl": -4.45468,
+        "sum_pnl": -44.5468,
+        "positive_pnl_fraction": 0.2,
+        "classification_hit_rate": 0.7
+      },
+      {
+        "k": 20,
+        "effective_k": 20,
+        "avg_pnl": -5.8076109,
+        "sum_pnl": -116.152218,
+        "positive_pnl_fraction": 0.1,
+        "classification_hit_rate": 0.8
+      },
+      {
+        "k": 50,
+        "effective_k": 50,
+        "avg_pnl": 11.62192378,
+        "sum_pnl": 581.096189,
+        "positive_pnl_fraction": 0.08,
+        "classification_hit_rate": 0.8
+      }
+    ],
+    "task": "classification"
+  },
+  "model_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T115906Z.joblib",
+  "summary_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T115906Z.json",
+  "created_at": "20260423T115906Z"
+}
