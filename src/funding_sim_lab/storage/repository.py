@@ -1524,3 +1524,225 @@ def opportunity_report(
         "by_combo": summary,
     }
 
+
+# ---------- paper positions ----------
+
+from funding_sim_lab.storage.schema import PaperPositionEventRow, PaperPositionRow
+
+
+def insert_paper_position(db_url: str, row: dict) -> int:
+    """Insert a single paper position row and return its id."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        obj = PaperPositionRow(**row)
+        session.add(obj)
+        session.commit()
+        session.refresh(obj)
+        return int(obj.id)
+
+
+def fetch_paper_positions(
+    db_url: str,
+    status: str | None = None,           # "open" / "closed" / "expired"
+    symbol: str | None = None,
+    pair: str | None = None,             # "bybit:bitunix"
+    limit: int = 100,
+) -> list[dict]:
+    """Return paper positions newest-first."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(PaperPositionRow).order_by(
+            PaperPositionRow.opened_at.desc(), PaperPositionRow.id.desc()
+        )
+        if status:
+            stmt = stmt.where(PaperPositionRow.status == status)
+        if symbol:
+            stmt = stmt.where(PaperPositionRow.canonical_symbol == symbol.upper())
+        if pair:
+            lo, sh = pair.split(":", 1)
+            stmt = stmt.where(PaperPositionRow.long_exchange == lo.lower())
+            stmt = stmt.where(PaperPositionRow.short_exchange == sh.lower())
+        stmt = stmt.limit(limit)
+        rows = session.execute(stmt).scalars().all()
+    return [_paper_row_to_dict(r) for r in rows]
+
+
+def fetch_open_paper_positions(db_url: str) -> list[dict]:
+    return fetch_paper_positions(db_url, status="open", limit=1000)
+
+
+def update_paper_position(db_url: str, position_id: int, updates: dict) -> bool:
+    """Apply field updates to an existing paper position row."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        row = session.get(PaperPositionRow, position_id)
+        if row is None:
+            return False
+        for k, v in updates.items():
+            setattr(row, k, v)
+        session.commit()
+    return True
+
+
+def insert_paper_position_event(db_url: str, event: dict) -> int:
+    """Append an audit event for a paper position."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        obj = PaperPositionEventRow(**event)
+        session.add(obj)
+        session.commit()
+        session.refresh(obj)
+        return int(obj.id)
+
+
+def fetch_paper_position_events(db_url: str, position_id: int) -> list[dict]:
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(PaperPositionEventRow)
+            .where(PaperPositionEventRow.position_id == position_id)
+            .order_by(PaperPositionEventRow.ts)
+        )
+        rows = session.execute(stmt).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "position_id": r.position_id,
+            "ts": r.ts,
+            "event_type": r.event_type,
+            "details_json": r.details_json,
+        }
+        for r in rows
+    ]
+
+
+def _paper_row_to_dict(r: PaperPositionRow) -> dict:
+    return {
+        "id": r.id,
+        "run_id": r.run_id,
+        "opened_at": r.opened_at,
+        "closed_at": r.closed_at,
+        "canonical_symbol": r.canonical_symbol,
+        "long_exchange": r.long_exchange,
+        "short_exchange": r.short_exchange,
+        "entry_notional": r.entry_notional,
+        "entry_quality_tier": r.entry_quality_tier,
+        "entry_depth_adjusted_pnl_bps": r.entry_depth_adjusted_pnl_bps,
+        "entry_funding_edge_bps": r.entry_funding_edge_bps,
+        "entry_total_cost_bps": r.entry_total_cost_bps,
+        "entry_context_json": r.entry_context_json,
+        "status": r.status,
+        "planned_holding_cycles": r.planned_holding_cycles,
+        "actual_holding_cycles": r.actual_holding_cycles,
+        "realized_funding_pnl_bps": r.realized_funding_pnl_bps,
+        "realized_exit_cost_bps": r.realized_exit_cost_bps,
+        "realized_net_pnl_bps": r.realized_net_pnl_bps,
+        "close_reason": r.close_reason,
+        "long_funding_rate_at_open": r.long_funding_rate_at_open,
+        "short_funding_rate_at_open": r.short_funding_rate_at_open,
+        "funding_interval_hours": r.funding_interval_hours,
+        "expected_next_funding_at": r.expected_next_funding_at,
+        "opportunity_snapshot_id": r.opportunity_snapshot_id,
+    }
+
+
+def paper_position_report(
+    db_url: str,
+    symbol: str | None = None,
+    pair: str | None = None,
+) -> dict:
+    """Aggregate report over paper positions (all statuses).
+
+    Returns:
+      total, open_count, closed_count, expired_count,
+      win_rate, avg/median/p95 realized_net_pnl_bps,
+      by_combo breakdown,
+      pnl_delta stats (entry_expected vs realized)
+    """
+    all_rows = fetch_paper_positions(db_url, limit=10000)
+    if symbol:
+        all_rows = [r for r in all_rows if r["canonical_symbol"] == symbol.upper()]
+    if pair:
+        lo, sh = pair.split(":", 1)
+        all_rows = [
+            r for r in all_rows
+            if r["long_exchange"] == lo.lower() and r["short_exchange"] == sh.lower()
+        ]
+
+    def _pct(vals: list[float], p: float) -> float | None:
+        if not vals:
+            return None
+        s = sorted(vals)
+        idx = (p / 100) * (len(s) - 1)
+        lo_i = int(idx)
+        hi_i = min(lo_i + 1, len(s) - 1)
+        return round(s[lo_i] + (idx - lo_i) * (s[hi_i] - s[lo_i]), 4)
+
+    total = len(all_rows)
+    open_count = sum(1 for r in all_rows if r["status"] == "open")
+    closed_rows = [r for r in all_rows if r["status"] == "closed"]
+    expired_count = sum(1 for r in all_rows if r["status"] == "expired")
+
+    closed_pnl = [
+        float(r["realized_net_pnl_bps"])
+        for r in closed_rows
+        if r["realized_net_pnl_bps"] is not None
+    ]
+    win_count = sum(1 for v in closed_pnl if v > 0)
+    win_rate = round(win_count / len(closed_pnl), 4) if closed_pnl else None
+
+    # entry expected vs realized delta
+    deltas = [
+        float(r["realized_net_pnl_bps"]) - float(r["entry_depth_adjusted_pnl_bps"])
+        for r in closed_rows
+        if r["realized_net_pnl_bps"] is not None and r["entry_depth_adjusted_pnl_bps"] is not None
+    ]
+    avg_delta = round(sum(deltas) / len(deltas), 4) if deltas else None
+
+    # per-combo breakdown
+    groups: dict[tuple, list] = {}
+    for r in all_rows:
+        k = (r["canonical_symbol"], r["long_exchange"], r["short_exchange"])
+        groups.setdefault(k, []).append(r)
+
+    by_combo = []
+    for (sym, le, se), grp in groups.items():
+        c_pnl = [
+            float(r["realized_net_pnl_bps"]) for r in grp
+            if r["status"] == "closed" and r["realized_net_pnl_bps"] is not None
+        ]
+        by_combo.append({
+            "canonical_symbol": sym,
+            "long_exchange": le,
+            "short_exchange": se,
+            "total": len(grp),
+            "open_count": sum(1 for r in grp if r["status"] == "open"),
+            "closed_count": sum(1 for r in grp if r["status"] == "closed"),
+            "win_count": sum(1 for v in c_pnl if v > 0),
+            "win_rate": round(sum(1 for v in c_pnl if v > 0) / len(c_pnl), 4) if c_pnl else None,
+            "best_pnl_bps": round(max(c_pnl), 4) if c_pnl else None,
+            "avg_pnl_bps": round(sum(c_pnl) / len(c_pnl), 4) if c_pnl else None,
+            "median_pnl_bps": _pct(c_pnl, 50),
+            "p95_pnl_bps": _pct(c_pnl, 95),
+            "avg_entry_expected_pnl_bps": round(
+                sum(float(r["entry_depth_adjusted_pnl_bps"]) for r in grp if r["entry_depth_adjusted_pnl_bps"] is not None)
+                / max(1, sum(1 for r in grp if r["entry_depth_adjusted_pnl_bps"] is not None)),
+                4,
+            ),
+        })
+    by_combo.sort(key=lambda r: (r["win_count"], r.get("avg_pnl_bps") or -9999), reverse=True)
+
+    return {
+        "total": total,
+        "open_count": open_count,
+        "closed_count": len(closed_rows),
+        "expired_count": expired_count,
+        "win_rate": win_rate,
+        "avg_realized_net_pnl_bps": round(sum(closed_pnl) / len(closed_pnl), 4) if closed_pnl else None,
+        "median_realized_net_pnl_bps": _pct(closed_pnl, 50),
+        "p95_realized_net_pnl_bps": _pct(closed_pnl, 95),
+        "avg_entry_vs_realized_delta_bps": avg_delta,
+        "by_combo": by_combo,
+    }
+
+

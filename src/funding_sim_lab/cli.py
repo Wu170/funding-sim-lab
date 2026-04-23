@@ -34,9 +34,11 @@ from funding_sim_lab.storage.repository import (
     fetch_instruments,
     fetch_market_snapshots,
     fetch_opportunity_snapshots,
+    fetch_paper_positions,
     fetch_training_samples,
     insert_opportunity_snapshots,
     opportunity_report,
+    paper_position_report,
     training_quality_report,
 )
 from funding_sim_lab.training import build_training_samples
@@ -1079,6 +1081,112 @@ def opportunity_report_cmd(
     init_db(_db_url)
 
     report = opportunity_report(_db_url, symbol=symbol, pair=pair)
+    typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Paper execution commands
+# ---------------------------------------------------------------------------
+
+
+@app.command("paper-open-from-shortlist")
+def paper_open_from_shortlist_cmd(
+    symbols: list[str] = typer.Option(
+        ["WIFUSDT", "DOTUSDT"],
+        "--symbols",
+        help="Symbols to consider (default: WIFUSDT, DOTUSDT)",
+    ),
+    pairs: list[str] = typer.Option(
+        ["bybit:bitunix", "binance:bitunix", "okx:bitunix"],
+        "--pairs",
+        help="Exchange pairs as long:short",
+    ),
+    tiers: list[str] = typer.Option(
+        ["A", "B"],
+        "--tiers",
+        help="Allowed quality tiers",
+    ),
+    notional: float = typer.Option(5000.0, "--notional"),
+    planned_cycles: int = typer.Option(1, "--planned-cycles"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Open paper positions from the most recent opportunity snapshots."""
+    from funding_sim_lab.paper.engine import open_from_opportunity_snapshots
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    pair_list = [tuple(p.split(":", 1)) for p in pairs]
+    result = open_from_opportunity_snapshots(
+        db_url=_db_url,
+        symbols=[s.upper() for s in symbols],
+        pairs=pair_list,
+        allowed_tiers=tiers,
+        notional=notional,
+        planned_holding_cycles=planned_cycles,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("paper-step")
+def paper_step_cmd(
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Advance open paper positions; close those past their funding deadline."""
+    from funding_sim_lab.paper.engine import advance_paper_positions
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    result = advance_paper_positions(_db_url)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("show-paper-positions")
+def show_paper_positions_cmd(
+    status: Optional[str] = typer.Option(None, "--status", help="open / closed / expired"),
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    limit: int = typer.Option(50, "--limit"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Display paper positions."""
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    rows = fetch_paper_positions(
+        _db_url, status=status, symbol=symbol, pair=pair, limit=limit
+    )
+    typer.echo(
+        json.dumps(
+            {"count": len(rows), "filters": {"status": status, "symbol": symbol, "pair": pair}, "positions": rows},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+@app.command("paper-report")
+def paper_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Aggregate PnL report for all paper positions."""
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    report = paper_position_report(_db_url, symbol=symbol, pair=pair)
     typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
 
 

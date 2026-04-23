@@ -421,8 +421,84 @@ def _migrate_opportunity_table(engine) -> None:
     OpportunitySnapshotRow.__table__.create(bind=engine, checkfirst=True)
 
 
+class PaperPositionRow(Base):
+    """One virtual (paper) position created by ``paper-open-from-shortlist``.
+
+    Lifecycle:  open → (funding_settled / signal_deteriorated / …) → closed / expired
+
+    PnL fields use bps (basis points) to be consistent with the rest of the
+    pipeline.  ``realized_net_pnl`` is the final headline metric:
+
+        realized_net_pnl_bps = realized_funding_pnl_bps − realized_exit_cost_bps
+    """
+
+    __tablename__ = "paper_positions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(String, index=True, nullable=False)
+    opened_at = Column(String, index=True, nullable=False)
+    closed_at = Column(String, nullable=True)
+
+    canonical_symbol = Column(String, index=True, nullable=False)
+    long_exchange = Column(String, index=True, nullable=False)
+    short_exchange = Column(String, index=True, nullable=False)
+
+    entry_notional = Column(Float, nullable=False, default=5000.0)
+    entry_quality_tier = Column(String, nullable=False)         # A / B / C / none
+    entry_depth_adjusted_pnl_bps = Column(Float, nullable=True)
+    entry_funding_edge_bps = Column(Float, nullable=True)
+    entry_total_cost_bps = Column(Float, nullable=True)
+    entry_context_json = Column(Text, nullable=False, default="{}")
+
+    # status: open / closed / expired
+    status = Column(String, index=True, nullable=False, default="open")
+    planned_holding_cycles = Column(Integer, nullable=False, default=1)
+    actual_holding_cycles = Column(Integer, nullable=True)
+
+    # Realized PnL fields (populated on close)
+    realized_funding_pnl_bps = Column(Float, nullable=True)
+    realized_exit_cost_bps = Column(Float, nullable=True)
+    realized_net_pnl_bps = Column(Float, nullable=True)
+
+    # Reason the position was closed
+    close_reason = Column(String, nullable=True)    # funding_settled / signal_deteriorated / …
+
+    # Funding rate captured at open (for expected PnL projection)
+    long_funding_rate_at_open = Column(Float, nullable=True)
+    short_funding_rate_at_open = Column(Float, nullable=True)
+    funding_interval_hours = Column(Integer, nullable=False, default=8)
+
+    # Expected next funding time at open (for auto-close trigger)
+    expected_next_funding_at = Column(String, nullable=True)
+
+    # Source opportunity snapshot
+    opportunity_snapshot_id = Column(Integer, nullable=True)
+
+
+class PaperPositionEventRow(Base):
+    """Audit log for paper position lifecycle events.
+
+    Events: opened / funding_settled / closed
+    """
+
+    __tablename__ = "paper_position_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    position_id = Column(Integer, index=True, nullable=False)
+    ts = Column(String, index=True, nullable=False)
+    event_type = Column(String, nullable=False)   # opened / funding_settled / closed
+    details_json = Column(Text, nullable=False, default="{}")
+
+
+def _migrate_paper_tables(engine) -> None:
+    """Create paper_positions and paper_position_events if not yet present."""
+    PaperPositionRow.__table__.create(bind=engine, checkfirst=True)
+    PaperPositionEventRow.__table__.create(bind=engine, checkfirst=True)
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)
     _migrate_orderbook_columns(engine)
     _migrate_opportunity_table(engine)
+    _migrate_paper_tables(engine)
