@@ -230,6 +230,18 @@ class TrainingSampleRow(Base):
     label_positive_4_cycles = Column(Integer, nullable=True)
     label_best_holding_cycles = Column(Integer, nullable=True)
 
+    # funding-only pnl (before cost) — enables cross-profile comparisons
+    label_funding_pnl_1_cycle = Column(Float, nullable=True)
+    label_funding_pnl_2_cycles = Column(Float, nullable=True)
+    label_funding_pnl_3_cycles = Column(Float, nullable=True)
+    label_funding_pnl_4_cycles = Column(Float, nullable=True)
+
+    # cost model metadata (v1) — populated by costs.compute_trade_cost
+    label_cost_profile = Column(String, nullable=True, index=True)
+    label_cost_version = Column(String, nullable=True)
+    label_notional = Column(Float, nullable=True)
+    label_total_cost = Column(Float, nullable=True)
+
     # metadata
     data_quality_score = Column(Float, nullable=False, default=1.0)
     label_source = Column(String, nullable=False, default="realized_future_snapshots_v1")

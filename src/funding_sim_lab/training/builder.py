@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from funding_sim_lab.costs import CostProfile, get_profile
+from funding_sim_lab.costs.profiles import DEFAULT_PROFILE_NAME
 from funding_sim_lab.storage.repository import (
     fetch_snapshots_in_range,
     insert_training_samples,
@@ -20,19 +22,35 @@ from funding_sim_lab.training.alignment import (
     make_nearest_lookup,
     parse_ts,
 )
-from funding_sim_lab.training.features import build_pair_features
+from funding_sim_lab.training.features import NOTIONAL, build_pair_features
 from funding_sim_lab.training.labels import LOOKAHEAD_HORIZONS, compute_labels
 from funding_sim_lab.training.quality import compute_pair_quality, meets_filters
 
 
 LABEL_SOURCE = "realized_future_snapshots_v1"
 FEATURE_VERSION = "v2_funding_edge"
-LABEL_VERSION = "v2_tolerance_aligned"
+LABEL_VERSION = "v3_cost_profile"
+
+NOTIONAL_MODES: tuple[str, ...] = ("fixed", "quality_scaled")
 
 # Lookup tolerance for the historical OI-change features. Real feeds
 # arrive on 1h granularity so we need non-zero slack to hit the nearest
 # bucket.
 _OI_CHANGE_TOLERANCE_SECONDS = 3600
+
+
+def _resolve_notional(base: float, mode: str, quality_score: float | None) -> float:
+    """Return the per-sample notional under the requested mode.
+
+    ``fixed`` returns ``base`` unchanged. ``quality_scaled`` multiplies by
+    ``max(0.25, quality_score)`` so low-quality pairs trade smaller.
+    """
+    if mode == "fixed" or quality_score is None:
+        return float(base)
+    if mode == "quality_scaled":
+        scale = max(0.25, min(1.0, float(quality_score)))
+        return round(float(base) * scale, 6)
+    return float(base)
 
 
 def _all_horizons_missing(labels: dict, horizons: tuple[int, ...]) -> bool:
@@ -134,15 +152,30 @@ def build_training_samples(
     require_volume_both: bool = False,
     require_open_interest_both: bool = False,
     require_spread_both: bool = False,
+    cost_profile: "str | CostProfile | None" = None,
+    notional: float = NOTIONAL,
+    notional_mode: str = "fixed",
 ) -> dict:
     """Materialize rows into `training_samples` with tolerance-based alignment.
 
-    `limit_symbols` is an alias for `symbols` kept for backwards compatibility.
-    Quality filters are applied AFTER scoring so the ``generated_pairs`` /
-    ``quality_filtered_out`` counts are both reported.
+    ``cost_profile`` selects the cost model used for label PnL. See
+    :mod:`funding_sim_lab.costs` for available profiles. Default is
+    ``naive_fixed`` which reproduces the pre-v3 fixed 4-bps assumption.
+
+    ``notional_mode`` supports ``fixed`` (use ``notional`` verbatim) or
+    ``quality_scaled`` (scale notional by pair_quality_score, floor 0.25x).
     """
     init_db(db_url)
     horizons = tuple(h for h in LOOKAHEAD_HORIZONS if h <= lookahead_cycles) or (1,)
+
+    if notional_mode not in NOTIONAL_MODES:
+        raise ValueError(
+            f"Unknown notional_mode {notional_mode!r}. Known: {NOTIONAL_MODES}"
+        )
+    if isinstance(cost_profile, CostProfile):
+        profile = cost_profile
+    else:
+        profile = get_profile(cost_profile or DEFAULT_PROFILE_NAME)
 
     effective_symbols = symbols or limit_symbols
     rows = fetch_snapshots_in_range(
@@ -172,6 +205,7 @@ def build_training_samples(
     samples: list[dict] = []
     quality_filtered_out = 0
     bucket_counts: dict[str, int] = {"high": 0, "medium": 0, "low": 0}
+    positive_label_counts: dict[int, int] = {h: 0 for h in horizons}
     for long_row, short_row, _dt in iter_pairs_with_tolerance(
         rows, alignment_tolerance_seconds
     ):
@@ -179,12 +213,27 @@ def build_training_samples(
         matched += 1
         feature = build_pair_features(long_row, short_row)
         oi_changes = _oi_change_features(nearest_index, long_row, short_row)
-        labels = compute_labels(feature, lookup, horizons=horizons)
+        quality = compute_pair_quality(long_row, short_row)
+        effective_notional = _resolve_notional(
+            notional, notional_mode, quality["pair_quality_score"]
+        )
+        labels = compute_labels(
+            feature,
+            lookup,
+            horizons=horizons,
+            cost_profile=profile,
+            notional=effective_notional,
+            long_snapshot=long_row,
+            short_snapshot=short_row,
+        )
         if _all_horizons_missing(labels, horizons):
             missing_future += 1
         elif _any_horizon_missing(labels, horizons):
             partially_labeled += 1
-        quality = compute_pair_quality(long_row, short_row)
+        for h in horizons:
+            key = f"label_positive_{h}_cycle" if h == 1 else f"label_positive_{h}_cycles"
+            if labels.get(key) == 1:
+                positive_label_counts[h] += 1
         sample = {
             **feature,
             **oi_changes,
@@ -234,11 +283,15 @@ def build_training_samples(
         "quality_bucket_counts": bucket_counts,
         "missing_future_labels": missing_future,
         "partially_labeled_samples": partially_labeled,
+        "positive_label_counts": positive_label_counts,
         "alignment_method": alignment_method,
         "alignment_tolerance_seconds": int(alignment_tolerance_seconds),
         "lookahead_cycles": lookahead_cycles,
         "feature_version": FEATURE_VERSION,
         "label_version": LABEL_VERSION,
+        "cost_profile": profile.name,
+        "notional": float(notional),
+        "notional_mode": notional_mode,
     }
 
 

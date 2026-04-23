@@ -226,6 +226,75 @@ funding-sim-lab backfill-open-interest --exchange bybit   --symbols BTCUSDT ETHU
 
 `backfill-market-metrics` 写的是**当前时刻**快照，`backfill-open-interest` 才是**历史时序**。OKX 的 OI history 在 ccy 级（不区分 USDT/USDC perp），在同 ccy 多 perp 场景下会映射到同一条序列；后续若需要 instId 级别粒度需要等待公共端点开放。bitunix 目前没有公开 OI 端点，老实标注 `supports_open_interest_history=False`。
 
+## 成本模型校准（cost model calibration, v1）
+
+`costs/` 模块把原来散落在 `training.features.FEE_BPS_ONE_WAY` 和
+`_spread_cost_bps` 里的"4 bps × 2"隐式假设提取成**显式、可切换**的 profile
+体系，并把它接进 label 生成管道。label 不再是 `funding_pnl − 固定 8 bps`，
+而是 `funding_pnl − cost_profile(long_exchange, short_exchange, notional,
+spread, volume).total_cost`。
+
+### Profile 列表
+
+| profile | fee assumption | slippage | 用途 |
+|---|---|---|---|
+| `naive_fixed` | **2 bps per side per action**（round-trip 8 bps，保持和 v0 完全一致） | 0 | 向后兼容的 legacy baseline |
+| `vip0_taker` | 各交易所真实 VIP0 taker：binance 5 / bybit 5.5 / okx 5 / bitunix 6 bps | √-impact, α=0.3 on 100k ref | 诚实的散户下限 |
+| `mixed_maker_taker` | 50% maker (2 bps) / 50% taker（上面那组）| α=0.3, base halved | 耐心执行的现实值 |
+| `maker_bias` | 80% maker / 20% taker | α=0.2, base 0.1 bps | 乐观上限（不建模 fill 风险）|
+
+可以用 `funding-sim-lab show-cost-profile [--profile NAME]` 打印完整参数。
+
+### Label pipeline 接入
+
+`training.labels.compute_labels` 现在接受 `cost_profile` + `notional` +
+`long_snapshot/short_snapshot`，并在每个样本上写入：
+
+- `label_total_cost`（美元）
+- `label_cost_profile`（字符串，例如 `vip0_taker`）
+- `label_cost_version`（`v1`）
+- `label_notional`
+- `label_funding_pnl_{1,2,3,4}_cycle(s)`（去掉 cost 的**纯 funding PnL**，用于跨 profile 复用）
+
+跨 profile 重算非常便宜：`compare-cost-profiles` 用持久化的 `label_funding_pnl_*`
++ `compute_trade_cost(new_profile, ...)` 就能算出每个样本在任何 profile
+下的新 `net_pnl`，不需要重建 DB。
+
+### Notional 模式
+
+`build-training-samples` 新增两个 CLI 开关：
+
+- `--notional` (默认 10_000)
+- `--notional-mode fixed|quality_scaled`
+  - `fixed`：所有样本同一 notional
+  - `quality_scaled`：`effective = notional × clamp(pair_quality_score, 0.25, 1.0)`，低质量 pair 用更小 notional
+
+### 新 CLI
+
+```bash
+funding-sim-lab show-cost-profile                         # 列出全部 profile
+funding-sim-lab show-cost-profile --profile vip0_taker    # 单个 profile 详情
+funding-sim-lab build-training-samples \
+    --lookahead-cycles 4 --alignment-tolerance-seconds 3600 \
+    --cost-profile vip0_taker --notional 10000 --notional-mode fixed
+funding-sim-lab compare-cost-profiles --horizon-cycles 2  # 四个 profile 并排对比
+```
+
+### 观测到的结构性结论
+
+在当前 504 pair × 4 交易所的真实数据上（2 cycles horizon，notional=10k）：
+
+| profile | mean_cost | mean_net_pnl | positive_rate | top_10_avg_pnl |
+|---|---|---|---|---|
+| `maker_bias` | $10.9 | −$10.9 | **0.000** | −$9.90 |
+| `naive_fixed` | $8.0 | −$8.0 | **0.000** | −$6.98 |
+| `mixed_maker_taker` | $15.25 | −$15.25 | **0.000** | −$14.28 |
+| `vip0_taker` | $22.5 | −$22.5 | **0.000** | −$21.58 |
+
+即便在最便宜的 `maker_bias` 下，最好的单笔 funding_pnl 也只有约 $4.2，而最低 round-trip
+成本是 $10.9 —— 意味着**不存在任何成本假设能把这批 504 pair 里的 funding edge 推到正收益**。
+这是数据本身的结构性事实，不是模型或特征不够。
+
 ## 训练一版 baseline 并评估 top-k 真实收益
 
 `modeling/` 模块里封装了最小可运行的 baseline 训练流水线。它从 `training_samples` 读取特征、按时间顺序切 80/20、用 `pair_quality_score` 作 `sample_weight`、训练 `LogisticRegression` 或 `HistGradientBoostingClassifier`，然后不仅输出 ROC/PR/accuracy，还会把样本按预测分数降序排序、看 **top-10 / 20 / 50** 的真实 `label_net_pnl_2_cycles` 平均值、正收益比例和分类命中率（这才是实际下单关心的指标）。

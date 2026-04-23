@@ -3,6 +3,12 @@ from typing import Optional
 
 import typer
 
+from funding_sim_lab.costs import (
+    compare_cost_profiles as _compare_cost_profiles,
+    describe_profile as _describe_profile,
+    list_profiles as _list_profiles,
+)
+from funding_sim_lab.costs.profiles import DEFAULT_PROFILE_NAME
 from funding_sim_lab.ingestion import backfill_funding as _backfill_funding
 from funding_sim_lab.ingestion import backfill_market_metrics as _backfill_market_metrics
 from funding_sim_lab.ingestion import backfill_open_interest as _backfill_open_interest
@@ -244,6 +250,18 @@ def build_training_samples_cmd(
         False, "--require-open-interest-both"
     ),
     require_spread_both: bool = typer.Option(False, "--require-spread-both"),
+    cost_profile: str = typer.Option(
+        DEFAULT_PROFILE_NAME, "--cost-profile",
+        help=f"One of {_list_profiles()}. Default {DEFAULT_PROFILE_NAME} reproduces the legacy 4bps assumption.",
+    ),
+    notional: float = typer.Option(
+        10_000.0, "--notional",
+        help="Base dollar notional per leg. Effective value depends on --notional-mode.",
+    ),
+    notional_mode: str = typer.Option(
+        "fixed", "--notional-mode",
+        help="fixed | quality_scaled. quality_scaled multiplies base notional by pair_quality_score (floor 0.25x).",
+    ),
 ) -> None:
     """Build pairwise training samples from market_snapshots and persist them."""
     db_url = load_settings().app.db_url
@@ -262,6 +280,9 @@ def build_training_samples_cmd(
         require_volume_both=require_volume_both,
         require_open_interest_both=require_open_interest_both,
         require_spread_both=require_spread_both,
+        cost_profile=cost_profile,
+        notional=notional,
+        notional_mode=notional_mode,
     )
     typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
 
@@ -396,6 +417,53 @@ def compare_baselines_cmd(
         except Exception as exc:  # noqa: BLE001  (report-and-continue)
             runs.append({"config": cfg["name"], "error": str(exc)})
     typer.echo(json.dumps({"runs": runs}, ensure_ascii=False, indent=2))
+
+
+@app.command("show-cost-profile")
+def show_cost_profile_cmd(
+    profile: Optional[str] = typer.Option(
+        None, "--profile", help="Profile name. Omit to list all profiles.",
+    ),
+) -> None:
+    """Print cost-profile parameters (fees / slippage / notes) as JSON."""
+    if profile is None:
+        typer.echo(
+            json.dumps(
+                {
+                    "profiles": [_describe_profile(name) for name in _list_profiles()],
+                    "default": DEFAULT_PROFILE_NAME,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    typer.echo(json.dumps(_describe_profile(profile), ensure_ascii=False, indent=2))
+
+
+@app.command("compare-cost-profiles")
+def compare_cost_profiles_cmd(
+    horizon: int = typer.Option(2, "--horizon-cycles"),
+    min_quality_score: Optional[float] = typer.Option(
+        None, "--min-quality-score"
+    ),
+    real_real_only: bool = typer.Option(False, "--real-real-only"),
+) -> None:
+    """Re-score existing training_samples under every cost profile and
+    compare positive-rate / top-k PnL."""
+    db_url = load_settings().app.db_url
+    typer.echo(
+        json.dumps(
+            _compare_cost_profiles(
+                db_url=db_url,
+                horizon=horizon,
+                min_quality_score=min_quality_score,
+                real_real_only=real_real_only,
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

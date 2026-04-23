@@ -84,7 +84,7 @@
     ],
     "task": "classification"
   },
-  "model_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T103830Z.joblib",
-  "summary_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T103830Z.json",
-  "created_at": "20260423T103830Z"
+  "model_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T105924Z.joblib",
+  "summary_path": "artifacts/models/label_pnl_above_median_2_cycles__logistic__20260423T105924Z.json",
+  "created_at": "20260423T105924Z"
 }
