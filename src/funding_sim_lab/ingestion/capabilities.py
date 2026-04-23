@@ -118,6 +118,27 @@ def _bootstrap() -> None:
             ),
         ),
         ConnectorCapability(
+            exchange_name="bitunix",
+            status="reference",
+            supports_funding_history=True,
+            supports_mark_price_history=True,
+            supports_index_price_history=False,
+            supports_instruments=True,
+            supports_open_interest=False,
+            supports_live_stream=False,
+            funding_interval_mode="variable",
+            requires_auth=False,
+            notes=(
+                "Reference implementation: USDT/USDC linear perps via public "
+                "/api/v1/futures/market endpoints. Funding-history payload "
+                "carries markPrice on every row -> mark_price is real for "
+                "ALL rows (not just the latest one). Tickers give quoteVol; "
+                "current funding_rate gives per-symbol fundingInterval + "
+                "nextFundingTime which we attach to the latest row. No "
+                "public open-interest or index-price endpoints."
+            ),
+        ),
+        ConnectorCapability(
             exchange_name="bitget",
             status="stub",
             funding_interval_mode="fixed",
