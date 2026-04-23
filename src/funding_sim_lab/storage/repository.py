@@ -1091,6 +1091,54 @@ def fetch_latest_orderbook_snapshots(
     ]
 
 
+def fetch_stored_orderbook_snap(
+    db_url: str,
+    exchange: str,
+    venue_symbol: str,
+) -> "RawOrderbookSnapshot | None":
+    """Return the most recent *successful* stored snapshot for the given
+    exchange + venue_symbol as a :class:`~funding_sim_lab.ingestion.types.RawOrderbookSnapshot`,
+    or ``None`` if no suitable row exists.
+
+    Only rows with ``parse_status = 'ok'`` are considered so that stale
+    error snapshots are never returned as reusable depth data.
+    """
+    import json as _json
+
+    from funding_sim_lab.ingestion.types import RawOrderbookSnapshot
+
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(RawOrderbookSnapshotRow)
+            .where(RawOrderbookSnapshotRow.exchange == exchange)
+            .where(RawOrderbookSnapshotRow.venue_symbol == venue_symbol)
+            .where(RawOrderbookSnapshotRow.parse_status == "ok")
+            .order_by(RawOrderbookSnapshotRow.ts.desc())
+            .limit(1)
+        )
+        row = session.execute(stmt).scalars().first()
+    if row is None:
+        return None
+    try:
+        bids = _json.loads(row.bids_json or "[]")
+        asks = _json.loads(row.asks_json or "[]")
+    except Exception:
+        return None
+    return RawOrderbookSnapshot(
+        exchange=row.exchange,
+        venue_symbol=row.venue_symbol,
+        ts=row.ts,
+        bids=bids,
+        asks=asks,
+        levels_requested=row.levels_requested or 10,
+        parse_status=getattr(row, "parse_status", "ok"),
+        parse_error=getattr(row, "parse_error", None),
+        depth_source=getattr(row, "depth_source", "l2_orderbook"),
+        raw_payload={},
+    )
+
+
 # ---------- tail opportunity helpers ----------
 
 

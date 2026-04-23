@@ -442,17 +442,23 @@ def snapshot_orderbook_depth(
     Parameters
     ----------
     levels:
-        Number of price levels per side to request.
+        Number of price levels per side to request.  The actual value sent
+        to the connector may be higher if the exchange enforces a minimum
+        (see :func:`~funding_sim_lab.ingestion.levels.resolve_supported_levels`).
 
     Returns
     -------
     dict with keys:
         exchange, symbols_requested, snapshots_fetched, rows_inserted,
-        status, per_symbol (list of aggregated depth stats)
+        status, levels_requested, levels_effective, per_symbol
     """
+    from funding_sim_lab.ingestion.levels import resolve_supported_levels
+
     init_db(db_url)
     conn = connector if connector is not None else get_connector(exchange)
     cap = get_capability(conn.exchange_name)
+
+    effective_levels = resolve_supported_levels(conn.exchange_name, levels)
 
     if cap is not None and not cap.supports_orderbook_snapshot:
         return {
@@ -460,19 +466,23 @@ def snapshot_orderbook_depth(
             "status": "unsupported",
             "message": f"{conn.exchange_name} does not advertise orderbook snapshots",
             "symbols_requested": symbols,
+            "levels_requested": levels,
+            "levels_effective": effective_levels,
             "snapshots_fetched": 0,
             "rows_inserted": 0,
             "per_symbol": [],
         }
 
     try:
-        snapshots = conn.fetch_orderbook_snapshot(symbols, levels=levels)
+        snapshots = conn.fetch_orderbook_snapshot(symbols, levels=effective_levels)
     except NotImplementedError as exc:
         return {
             "exchange": conn.exchange_name,
             "status": "unsupported",
             "message": str(exc),
             "symbols_requested": symbols,
+            "levels_requested": levels,
+            "levels_effective": effective_levels,
             "snapshots_fetched": 0,
             "rows_inserted": 0,
             "per_symbol": [],
@@ -483,6 +493,8 @@ def snapshot_orderbook_depth(
             "status": "error",
             "message": str(exc),
             "symbols_requested": symbols,
+            "levels_requested": levels,
+            "levels_effective": effective_levels,
             "snapshots_fetched": 0,
             "rows_inserted": 0,
             "per_symbol": [],
@@ -545,6 +557,7 @@ def snapshot_orderbook_depth(
         "exchange": conn.exchange_name,
         "status": "ok",
         "levels_requested": levels,
+        "levels_effective": effective_levels,
         "symbols_requested": symbols,
         "snapshots_fetched": len(snapshots),
         "rows_inserted": rows_inserted,

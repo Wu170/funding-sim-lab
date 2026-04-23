@@ -756,15 +756,26 @@ def evaluate_shortlist_depth_cmd(
     levels: int = typer.Option(
         10, "--levels", help="Number of depth levels to fetch and analyse."
     ),
+    use_stored: bool = typer.Option(
+        False, "--use-latest-stored-snapshots",
+        help=(
+            "Re-use the most recent stored orderbook snapshot from the DB instead of "
+            "issuing a live request.  Useful to avoid re-triggering rate-limits when a "
+            "recent snapshot already exists."
+        ),
+    ),
 ) -> None:
     """Evaluate shortlist symbol+pair combos for depth feasibility.
 
     For each (symbol, long_exchange, short_exchange) combination:
-      1. Fetches live L2 depth from both exchanges.
+      1. Fetches live L2 depth from both exchanges (or reuses stored snapshots
+         when --use-latest-stored-snapshots is set).
       2. Runs the depth-aware fill simulation for --notional USD.
       3. Computes depth-adjusted expected_pnl vs latest funding_edge_bps.
 
     Outputs JSON with per-combo feasibility flags and cost breakdown.
+    Exchange-specific minimum level counts are applied automatically
+    (e.g. Bitunix enforces a minimum of 15 regardless of --levels).
 
     Example::
 
@@ -774,8 +785,9 @@ def evaluate_shortlist_depth_cmd(
             --notional 5000
     """
     from funding_sim_lab.costs.depth import evaluate_pair_depth
+    from funding_sim_lab.ingestion.levels import resolve_supported_levels
     from funding_sim_lab.ingestion.registry import get_connector
-    from funding_sim_lab.storage.repository import by_symbol_pair_tail_stats
+    from funding_sim_lab.storage.repository import by_symbol_pair_tail_stats, fetch_stored_orderbook_snap
 
     # Normalize symbols / pairs input
     sym_list: list[str] = []
@@ -804,26 +816,38 @@ def evaluate_shortlist_depth_cmd(
     results = []
     errors: list[str] = []
 
+    def _fetch_snap(exchange: str, sym: str):
+        """Return (snap_or_None, source) where source is 'live' | 'stored' | 'stored_fallback'."""
+        eff = resolve_supported_levels(exchange, levels)
+        if use_stored:
+            stored = fetch_stored_orderbook_snap(db_url, exchange, sym)
+            if stored is not None:
+                return stored, "stored"
+        try:
+            conn = get_connector(exchange)
+            snaps = conn.fetch_orderbook_snapshot([sym], levels=eff)
+        except Exception as exc:
+            errors.append(f"{exchange}/{sym}: {exc}")
+            # No snap at all — try stored as last-resort fallback
+            fallback = fetch_stored_orderbook_snap(db_url, exchange, sym)
+            if fallback is not None:
+                return fallback, "stored_fallback"
+            return None, "live"
+        snap = snaps[0] if snaps else None
+        # If live fetch yielded an error snap, fall back to stored regardless of flag
+        if snap is not None and getattr(snap, "parse_status", "ok") != "ok":
+            fallback = fetch_stored_orderbook_snap(db_url, exchange, sym)
+            if fallback is not None:
+                return fallback, "stored_fallback"
+        return snap, "live"
+
     for sym in sym_list:
         for long_ex, short_ex in pair_list:
-            # Fetch depth from both exchanges
-            try:
-                long_conn = get_connector(long_ex)
-                long_snaps = long_conn.fetch_orderbook_snapshot([sym], levels=levels)
-            except Exception as exc:
-                errors.append(f"{long_ex}/{sym}: {exc}")
-                long_snaps = []
+            long_eff = resolve_supported_levels(long_ex, levels)
+            short_eff = resolve_supported_levels(short_ex, levels)
 
-            try:
-                short_conn = get_connector(short_ex)
-                short_snaps = short_conn.fetch_orderbook_snapshot([sym], levels=levels)
-            except Exception as exc:
-                errors.append(f"{short_ex}/{sym}: {exc}")
-                short_snaps = []
-
-            # Match venue_symbol best-effort (first returned snap for the canonical)
-            long_snap = long_snaps[0] if long_snaps else None
-            short_snap = short_snaps[0] if short_snaps else None
+            long_snap, long_source = _fetch_snap(long_ex, sym)
+            short_snap, short_source = _fetch_snap(short_ex, sym)
 
             # Look up historical tail stats
             hist = tail_map.get((sym, long_ex, short_ex))
@@ -883,6 +907,13 @@ def evaluate_shortlist_depth_cmd(
                     "short_parse_status": short_parse_status,
                 }
 
+            # Annotate with level info
+            depth_eval["levels_requested"] = levels
+            depth_eval["levels_effective_long"] = long_eff
+            depth_eval["levels_effective_short"] = short_eff
+            depth_eval["long_depth_source_mode"] = long_source
+            depth_eval["short_depth_source_mode"] = short_source
+
             results.append({
                 "symbol": sym,
                 "long_exchange": long_ex,
@@ -892,14 +923,14 @@ def evaluate_shortlist_depth_cmd(
                 "depth_evaluation": depth_eval,
             })
 
-            # Persist snapshots if we got them
-            if long_snap:
+            # Persist live snapshots if we got them
+            if long_snap and long_source == "live":
                 try:
                     from funding_sim_lab.storage.repository import insert_orderbook_snapshots
                     insert_orderbook_snapshots(db_url, [long_snap])
                 except Exception:
                     pass
-            if short_snap:
+            if short_snap and short_source == "live":
                 try:
                     from funding_sim_lab.storage.repository import insert_orderbook_snapshots
                     insert_orderbook_snapshots(db_url, [short_snap])
@@ -917,7 +948,7 @@ def evaluate_shortlist_depth_cmd(
 
     output = {
         "notional": notional,
-        "levels": levels,
+        "levels_requested": levels,
         "symbols_evaluated": sym_list,
         "pairs_evaluated": [f"{lo}:{sh}" for lo, sh in pair_list],
         "combos_total": len(results),
