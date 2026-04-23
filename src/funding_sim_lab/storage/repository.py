@@ -15,6 +15,7 @@ from funding_sim_lab.storage.schema import (
     IngestionRunRow,
     MarketSnapshotRow,
     RawFundingEventRow,
+    TrainingSampleRow,
 )
 
 
@@ -80,6 +81,16 @@ def fetch_recent_snapshots(db_url: str, limit_rows: int = 1000) -> list[dict]:
             select(MarketSnapshotRow)
             .order_by(MarketSnapshotRow.ts.desc(), MarketSnapshotRow.id.desc())
             .limit(limit_rows)
+        )
+        return [_row_to_dict(r) for r in session.execute(stmt).scalars().all()]
+
+
+def fetch_all_snapshots(db_url: str) -> list[dict]:
+    """Stream every snapshot ordered by ts asc. Training builder needs the full range."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(MarketSnapshotRow).order_by(
+            MarketSnapshotRow.ts.asc(), MarketSnapshotRow.id.asc()
         )
         return [_row_to_dict(r) for r in session.execute(stmt).scalars().all()]
 
@@ -218,3 +229,80 @@ def _row_to_dict(r: MarketSnapshotRow) -> dict[str, Any]:
         "open_interest": r.open_interest,
         "next_funding_time": r.next_funding_time,
     }
+
+
+# ---------- training samples ----------
+
+
+_TRAINING_SAMPLE_COLUMNS: tuple[str, ...] = (
+    "ts",
+    "canonical_symbol",
+    "long_exchange",
+    "short_exchange",
+    "long_venue_symbol",
+    "short_venue_symbol",
+    "funding_rate_long",
+    "funding_rate_short",
+    "funding_diff",
+    "funding_diff_bps",
+    "premium_long",
+    "premium_short",
+    "premium_diff",
+    "mark_price_long",
+    "mark_price_short",
+    "index_price_long",
+    "index_price_short",
+    "spread_cost_bps_est",
+    "volume_24h_long",
+    "volume_24h_short",
+    "open_interest_long",
+    "open_interest_short",
+    "funding_interval_hours_long",
+    "funding_interval_hours_short",
+    "label_net_pnl_1_cycle",
+    "label_net_pnl_2_cycles",
+    "label_net_pnl_3_cycles",
+    "label_net_pnl_4_cycles",
+    "label_positive_1_cycle",
+    "label_positive_2_cycles",
+    "label_positive_3_cycles",
+    "label_positive_4_cycles",
+    "label_best_holding_cycles",
+    "data_quality_score",
+    "label_source",
+    "created_at",
+)
+
+
+def insert_training_samples(db_url: str, samples: list[dict]) -> int:
+    if not samples:
+        return 0
+    engine = _engine(db_url)
+    rows = [
+        {col: sample.get(col) for col in _TRAINING_SAMPLE_COLUMNS} for sample in samples
+    ]
+    with Session(engine) as session:
+        n = _insert_ignore(session, TrainingSampleRow, rows)
+        session.commit()
+    return n
+
+
+def count_training_samples(db_url: str) -> int:
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        return int(session.query(TrainingSampleRow).count())
+
+
+def fetch_training_samples(db_url: str, limit: int = 20) -> list[dict]:
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(TrainingSampleRow)
+            .order_by(TrainingSampleRow.ts.asc(), TrainingSampleRow.id.asc())
+            .limit(limit)
+        )
+        result = session.execute(stmt).scalars().all()
+        return [
+            {"id": r.id, **{col: getattr(r, col) for col in _TRAINING_SAMPLE_COLUMNS}}
+            for r in result
+        ]

@@ -11,9 +11,12 @@ from funding_sim_lab.settings import load_settings
 from funding_sim_lab.storage.repository import (
     count_market_snapshots,
     count_raw_funding_events,
+    count_training_samples,
     fetch_instruments,
     fetch_market_snapshots,
+    fetch_training_samples,
 )
+from funding_sim_lab.training import build_training_samples
 
 
 app = typer.Typer(help="Funding simulation lab CLI")
@@ -103,6 +106,47 @@ def backfill_funding_cmd(
     except KeyError as exc:
         result = {"status": "error", "message": str(exc)}
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("build-training-samples")
+def build_training_samples_cmd(
+    lookahead_cycles: int = typer.Option(4, "--lookahead-cycles"),
+    start_ts: Optional[str] = typer.Option(None, "--start-ts"),
+    end_ts: Optional[str] = typer.Option(None, "--end-ts"),
+    limit_symbols: Optional[list[str]] = typer.Option(None, "--limit-symbols"),
+) -> None:
+    """Build pairwise training samples from market_snapshots and persist them."""
+    db_url = load_settings().app.db_url
+    summary = build_training_samples(
+        db_url=db_url,
+        lookahead_cycles=lookahead_cycles,
+        start_ts=start_ts,
+        end_ts=end_ts,
+        limit_symbols=list(limit_symbols) if limit_symbols else None,
+    )
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+@app.command("count-training-samples")
+def count_training_samples_cmd() -> None:
+    """Print the total number of rows in training_samples."""
+    db_url = load_settings().app.db_url
+    typer.echo(
+        json.dumps(
+            {"training_samples": count_training_samples(db_url), "db_url": db_url},
+            indent=2,
+        )
+    )
+
+
+@app.command("show-training-samples")
+def show_training_samples_cmd(
+    limit: int = typer.Option(10, "--limit"),
+) -> None:
+    """Print the first N training samples as JSON."""
+    db_url = load_settings().app.db_url
+    rows = fetch_training_samples(db_url=db_url, limit=limit)
+    typer.echo(json.dumps(rows, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

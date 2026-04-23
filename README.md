@@ -68,6 +68,26 @@ funding-sim-lab demo
 
 > 当前仓库不接真实交易所 API。`mock` / `demo` connector 完全可运行，其他六个都是 stub：注册、可被列出，但调用 `fetch_funding_history` 会返回 `status=stub`，便于后续逐个替换为真实 HTTP 实现。
 
+## 从 market snapshots 构造 training samples
+
+`market_snapshots` 是归一化后的“原始观测”。上层训练用的样本通过 `training` 模块构造：对同一 `canonical_symbol` 枚举跨交易所 (long, short) 配对 → 生成特征 → 用未来 1/2/3/4 个 funding 周期的 snapshot 计算简化净 PnL 标签 → 写入 `training_samples`。
+
+```bash
+funding-sim-lab seed-market-data --hours 48
+funding-sim-lab build-training-samples --lookahead-cycles 4
+funding-sim-lab count-training-samples
+funding-sim-lab show-training-samples --limit 5
+```
+
+简化假设：
+
+- 单笔 notional = 10,000
+- 单边 fee = 4 bps；`spread_cost_bps_est = avg(spread_long, spread_short) + 2 × fee`
+- 每个持仓周期 PnL = `notional × (funding_rate_short − funding_rate_long)`（在未来时间点上取）
+- `net_pnl_k = sum(cycle_pnl for k cycles) − notional × spread_cost_bps_est / 10_000`（成本只扣一次）
+- 若任一未来 cycle 缺 snapshot，则该 horizon 以后的 label 标 `None`
+- `label_best_holding_cycles` = 在非空 horizon 中 `net_pnl` 最大者
+
 ## 下一步建议
 
 1. 先把历史 funding / mark / index / premium 数据落到 `market_snapshots`

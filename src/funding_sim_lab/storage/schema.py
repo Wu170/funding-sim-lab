@@ -133,6 +133,65 @@ class SimulatedTradeRow(Base):
     exit_reason = Column(String, nullable=True)
 
 
+class TrainingSampleRow(Base):
+    __tablename__ = "training_samples"
+    __table_args__ = (
+        UniqueConstraint(
+            "ts",
+            "canonical_symbol",
+            "long_exchange",
+            "short_exchange",
+            name="uq_training_samples_ts_sym_pair",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+
+    # identifiers
+    ts = Column(String, index=True, nullable=False)
+    canonical_symbol = Column(String, index=True, nullable=False)
+    long_exchange = Column(String, index=True, nullable=False)
+    short_exchange = Column(String, index=True, nullable=False)
+    long_venue_symbol = Column(String, nullable=False)
+    short_venue_symbol = Column(String, nullable=False)
+
+    # current features
+    funding_rate_long = Column(Float, nullable=False)
+    funding_rate_short = Column(Float, nullable=False)
+    funding_diff = Column(Float, nullable=False)
+    funding_diff_bps = Column(Float, nullable=False)
+    premium_long = Column(Float, nullable=False)
+    premium_short = Column(Float, nullable=False)
+    premium_diff = Column(Float, nullable=False)
+    mark_price_long = Column(Float, nullable=False)
+    mark_price_short = Column(Float, nullable=False)
+    index_price_long = Column(Float, nullable=False)
+    index_price_short = Column(Float, nullable=False)
+    spread_cost_bps_est = Column(Float, nullable=False)
+    volume_24h_long = Column(Float, nullable=False, default=0.0)
+    volume_24h_short = Column(Float, nullable=False, default=0.0)
+    open_interest_long = Column(Float, nullable=True)
+    open_interest_short = Column(Float, nullable=True)
+    funding_interval_hours_long = Column(Integer, nullable=False, default=8)
+    funding_interval_hours_short = Column(Integer, nullable=False, default=8)
+
+    # labels
+    label_net_pnl_1_cycle = Column(Float, nullable=True)
+    label_net_pnl_2_cycles = Column(Float, nullable=True)
+    label_net_pnl_3_cycles = Column(Float, nullable=True)
+    label_net_pnl_4_cycles = Column(Float, nullable=True)
+    label_positive_1_cycle = Column(Integer, nullable=True)
+    label_positive_2_cycles = Column(Integer, nullable=True)
+    label_positive_3_cycles = Column(Integer, nullable=True)
+    label_positive_4_cycles = Column(Integer, nullable=True)
+    label_best_holding_cycles = Column(Integer, nullable=True)
+
+    # metadata
+    data_quality_score = Column(Float, nullable=False, default=1.0)
+    label_source = Column(String, nullable=False, default="realized_future_snapshots_v1")
+    created_at = Column(String, nullable=False)
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)
