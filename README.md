@@ -68,6 +68,38 @@ funding-sim-lab demo
 
 > 当前仓库不接真实交易所 API。`mock` / `demo` connector 完全可运行，其他六个都是 stub：注册、可被列出，但调用 `fetch_funding_history` 会返回 `status=stub`，便于后续逐个替换为真实 HTTP 实现。
 
+## Connector capability matrix & reference connector
+
+每个 connector 都在 `ingestion/capabilities.py` 声明能力元数据（`status`、`supports_funding_history`、`funding_interval_mode`、`requires_auth` 等）。`backfill-funding` 先走 capability 预检，再决定是否调用 connector。
+
+* `mock`, `demo` → `status=mock`（确定性本地数据）
+* `binance` → `status=reference`（USDT-M 公共 `/fapi/v1` 路径；实现在 `ingestion/connectors/binance.py`，基于通用模板 `connectors/template.py`；HTTP 通过 `_http_get` hook，测试里 monkeypatch）
+* `okx`, `bybit`, `bitget`, `gate`, `hyperliquid` → `status=stub`（只在 registry/capabilities 注册，实际调用被 capability gate 拒绝）
+
+新增一个交易所只需三步：填 `ConnectorCapability`、继承 `HttpConnectorTemplate`、实现 `_instruments_endpoint` / `_funding_history_endpoint` / `_to_instruments` / `_to_raw_events`，上层 backfill / normalization / training 不需要改动。
+
+### 质量元数据
+
+归一化层（`normalization_version=v3_quality_metadata`）会在每条 `market_snapshots` 上写入：
+
+* `source_type` — `mock` / `demo` / `real_api` / `synthetic_fill`（由 capability status 推导）
+* `field_completeness_score` — 跟踪字段中真实值占比（0..1）
+* `placeholder_fields_json` — 此行里被默认填充的字段名列表
+* `normalization_version` — 规范化算法版本，便于未来回填
+
+这样训练时可以区分 “真实但字段不全” 和 “完全 mock”，而不是只用一个 `is_placeholder_data` 布尔。
+
+### 通用 backfill CLI
+
+```bash
+funding-sim-lab list-connectors
+funding-sim-lab list-connector-capabilities
+funding-sim-lab backfill-funding --exchange mock --symbols BTCUSDT --symbols ETHUSDT --limit 20
+funding-sim-lab show-ingestion-runs --limit 5
+```
+
+`backfill-funding` 输出摘要包含 `source_type`、`inserted_raw`、`inserted_snapshots`、`skipped_duplicates`、`placeholder_field_count`。不支持的交易所会返回 `status=unsupported` 并记录到 `ingestion_runs`。
+
 ## 从 market snapshots 构造 training samples
 
 `market_snapshots` 是归一化后的“原始观测”。上层训练用的样本通过 `training` 模块构造：对同一 `canonical_symbol` 枚举跨交易所 (long, short) 配对 → 生成特征 → 用未来 1/2/3/4 个 funding 周期的 snapshot 计算简化净 PnL 标签 → 写入 `training_samples`。

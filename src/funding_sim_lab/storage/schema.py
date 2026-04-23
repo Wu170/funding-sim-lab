@@ -44,6 +44,11 @@ class MarketSnapshotRow(Base):
     volume_24h = Column(Float, nullable=False, default=0.0)
     open_interest = Column(Float, nullable=True)
     next_funding_time = Column(String, nullable=False)
+    # Quality metadata (v3)
+    source_type = Column(String, nullable=True)
+    field_completeness_score = Column(Float, nullable=True)
+    placeholder_fields_json = Column(Text, nullable=True)
+    normalization_version = Column(String, nullable=True)
 
 
 class ExchangeInstrumentRow(Base):

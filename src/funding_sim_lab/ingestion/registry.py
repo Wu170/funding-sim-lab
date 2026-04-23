@@ -29,19 +29,24 @@ def get_connector(name: str) -> ExchangeConnector:
 
 
 def list_connectors() -> list[dict]:
+    from funding_sim_lab.ingestion.capabilities import get_capability
+
     rows: list[dict] = []
     for name in sorted(_REGISTRY.keys()):
-        try:
-            inst = _REGISTRY[name]()
-            rows.append(
+        cap = get_capability(name)
+        row: dict = {"exchange": name}
+        if cap is not None:
+            row.update(
                 {
-                    "exchange": name,
-                    "is_stub": bool(getattr(inst, "is_stub", False)),
-                    "supported_symbols": inst.list_supported_symbols(),
+                    "status": cap.status,
+                    "is_stub": cap.status == "stub",
+                    "supports_funding_history": cap.supports_funding_history,
+                    "requires_auth": cap.requires_auth,
                 }
             )
-        except Exception as exc:  # pragma: no cover - defensive
-            rows.append({"exchange": name, "error": str(exc)})
+        else:
+            row["status"] = "unknown"
+        rows.append(row)
     return rows
 
 
@@ -49,11 +54,12 @@ def _bootstrap() -> None:
     """Register built-in connectors. Kept in one place for discoverability."""
     from funding_sim_lab.ingestion.connectors.mock import MockConnector
     from funding_sim_lab.ingestion.connectors.demo import DemoConnector
+    from funding_sim_lab.ingestion.connectors.binance import BinanceReferenceConnector
     from funding_sim_lab.ingestion.connectors import stubs
 
     register_connector("mock", MockConnector)
     register_connector("demo", DemoConnector)
-    register_connector("binance", stubs.BinanceConnector)
+    register_connector("binance", BinanceReferenceConnector)
     register_connector("okx", stubs.OkxConnector)
     register_connector("bybit", stubs.BybitConnector)
     register_connector("bitget", stubs.BitgetConnector)

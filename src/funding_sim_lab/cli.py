@@ -6,12 +6,14 @@ import typer
 from funding_sim_lab.ingestion import backfill_funding as _backfill_funding
 from funding_sim_lab.ingestion import list_connectors as _list_connectors
 from funding_sim_lab.ingestion import seed_mock_market_data
+from funding_sim_lab.ingestion.capabilities import list_capabilities
 from funding_sim_lab.pipelines.rollout import run_demo_rollout
 from funding_sim_lab.settings import load_settings
 from funding_sim_lab.storage.repository import (
     count_market_snapshots,
     count_raw_funding_events,
     count_training_samples,
+    fetch_ingestion_runs,
     fetch_instruments,
     fetch_market_snapshots,
     fetch_training_samples,
@@ -39,6 +41,27 @@ def demo() -> None:
 def list_connectors_cmd() -> None:
     """Show all registered exchange connectors and their stub status."""
     typer.echo(json.dumps(_list_connectors(), ensure_ascii=False, indent=2))
+
+
+@app.command("list-connector-capabilities")
+def list_connector_capabilities_cmd() -> None:
+    """Print the capability matrix for all registered connectors."""
+    typer.echo(json.dumps(list_capabilities(), ensure_ascii=False, indent=2))
+
+
+@app.command("show-ingestion-runs")
+def show_ingestion_runs_cmd(
+    limit: int = typer.Option(20, "--limit"),
+) -> None:
+    """Print the most recent ingestion runs as JSON."""
+    db_url = load_settings().app.db_url
+    typer.echo(
+        json.dumps(
+            fetch_ingestion_runs(db_url=db_url, limit=limit),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 @app.command("list-instruments")

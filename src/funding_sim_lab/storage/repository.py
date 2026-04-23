@@ -235,6 +235,32 @@ def record_ingestion_run(
         return int(row.id)
 
 
+def fetch_ingestion_runs(db_url: str, limit: int = 20) -> list[dict]:
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(IngestionRunRow)
+            .order_by(IngestionRunRow.id.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).scalars().all()
+        return [
+            {
+                "id": r.id,
+                "started_at": r.started_at,
+                "finished_at": r.finished_at,
+                "exchange": r.exchange,
+                "task": r.task,
+                "symbols": json.loads(r.symbols_json or "[]"),
+                "raw_inserted": r.raw_inserted,
+                "normalized_inserted": r.normalized_inserted,
+                "status": r.status,
+                "message": r.message,
+            }
+            for r in rows
+        ]
+
+
 # ---------- helpers ----------
 
 
@@ -259,6 +285,10 @@ def _row_to_dict(r: MarketSnapshotRow) -> dict[str, Any]:
         "volume_24h": r.volume_24h,
         "open_interest": r.open_interest,
         "next_funding_time": r.next_funding_time,
+        "source_type": r.source_type,
+        "field_completeness_score": r.field_completeness_score,
+        "placeholder_fields_json": r.placeholder_fields_json,
+        "normalization_version": r.normalization_version,
     }
 
 
