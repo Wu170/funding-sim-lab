@@ -47,6 +47,8 @@ class CandidateDecision:
     policy_name: str
     policy_version: str
     depth_feasible: bool = True
+    experiment_name: str = "default"
+    run_tag: str = ""
 
     def to_db_row(self) -> dict:
         """Convert to a dict suitable for inserting into ``candidate_decisions``.
@@ -76,6 +78,9 @@ class CandidateDecision:
             "policy_version": self.policy_version,
             "depth_feasible": self.depth_feasible,
             "decision_reason_json": self.decision_reason_json,
+            # Phase-D experiment tagging
+            "experiment_name": self.experiment_name,
+            "run_tag": self.run_tag,
         }
 
 

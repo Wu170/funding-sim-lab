@@ -33,12 +33,18 @@ class ModelPolicy(BasePolicy):
         allowed_tiers: tuple[str, ...] = ("A", "B"),
         top_k: int = 20,
         recommended_notional: float = 5000.0,
+        experiment_name: str = "default",
+        run_tag: str = "",
     ):
         self._model = None
+        self.experiment_name = experiment_name
+        self.run_tag = run_tag
         self._fallback = fallback_policy or RuleBasedPolicy(
             allowed_tiers=allowed_tiers,
             top_k=top_k,
             recommended_notional=recommended_notional,
+            experiment_name=experiment_name,
+            run_tag=run_tag,
         )
         self._top_k = top_k
         self._recommended_notional = recommended_notional
@@ -77,6 +83,8 @@ class ModelPolicy(BasePolicy):
                         policy_name=self.policy_name,
                         policy_version=self.policy_version,
                         depth_feasible=d.depth_feasible,
+                        experiment_name=self.experiment_name,
+                        run_tag=self.run_tag,
                     )
                 )
             return results

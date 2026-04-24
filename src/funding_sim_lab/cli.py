@@ -1911,5 +1911,119 @@ def decision_vs_paper_report_cmd(
     )
 
 
+@app.command("shadow-summary-report")
+def shadow_summary_report_cmd(
+    window: str = typer.Option("1d", "--window", help="Rolling window: 1d | 7d"),
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Rolling-window shadow summary report (1d or 7d)."""
+    from funding_sim_lab.reports.shadow_summary import shadow_summary_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    try:
+        result = shadow_summary_report(_db_url, window=window, symbol=symbol, pair=pair)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("policy-calibration-report")
+def policy_calibration_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Offline parameter sweep for RuleBasedPolicy — no DB writes."""
+    from funding_sim_lab.calibration.policy_calibration import policy_calibration_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    result = policy_calibration_report(_db_url, symbol=symbol, pair=pair)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("show-policy-experiments")
+def show_policy_experiments_cmd(
+    limit: int = typer.Option(20, "--limit"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Show distinct (policy_name, policy_version, experiment_name, run_tag) combos."""
+    from funding_sim_lab.storage.repository import fetch_simulation_ticks
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    ticks = fetch_simulation_ticks(_db_url, limit=limit * 10)
+    seen: list[dict] = []
+    combos: set[tuple] = set()
+    for t in ticks:
+        key = (
+            t.get("policy_name") or "",
+            t.get("policy_version") or "",
+            t.get("experiment_name") or "",
+            t.get("run_tag") or "",
+        )
+        if key not in combos:
+            combos.add(key)
+            seen.append(
+                {
+                    "policy_name": key[0],
+                    "policy_version": key[1],
+                    "experiment_name": key[2],
+                    "run_tag": key[3],
+                }
+            )
+        if len(seen) >= limit:
+            break
+
+    typer.echo(json.dumps(seen, ensure_ascii=False, indent=2))
+
+
+@app.command("tag-experiment")
+def tag_experiment_cmd(
+    tick_id: Optional[str] = typer.Option(None, "--tick-id"),
+    experiment_name: str = typer.Option(..., "--experiment-name"),
+    run_tag: str = typer.Option("", "--run-tag"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Retroactively tag a simulation tick with an experiment name and run tag."""
+    from funding_sim_lab.storage.repository import fetch_simulation_ticks
+    from funding_sim_lab.storage.schema import SimulationTickRow, init_db
+    from sqlalchemy.orm import Session
+    from funding_sim_lab.storage.repository import _engine  # type: ignore[attr-defined]
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    engine = _engine(_db_url)
+    updated = 0
+    with Session(engine) as session:
+        stmt = session.query(SimulationTickRow)
+        if tick_id:
+            stmt = stmt.filter(SimulationTickRow.tick_id == tick_id)
+        rows = stmt.all()
+        for row in rows:
+            row.experiment_name = experiment_name
+            row.run_tag = run_tag
+            updated += 1
+        session.commit()
+
+    typer.echo(json.dumps({"updated": updated, "experiment_name": experiment_name, "run_tag": run_tag}))
+
+
 if __name__ == "__main__":
     app()

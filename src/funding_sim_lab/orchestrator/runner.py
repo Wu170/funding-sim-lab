@@ -40,6 +40,8 @@ def run_simulation_tick(
     top_k: int = 20,
     open_paper: bool = False,
     max_open_positions: int | None = None,
+    experiment_name: str = "default",
+    run_tag: str = "",
 ) -> dict:
     """Run one full simulation tick.
 
@@ -95,12 +97,16 @@ def run_simulation_tick(
             allowed_tiers=_allowed_tiers,
             top_k=top_k,
             recommended_notional=notional,
+            experiment_name=experiment_name,
+            run_tag=run_tag,
         )
     else:
         policy = RuleBasedPolicy(
             allowed_tiers=_allowed_tiers,
             top_k=top_k,
             recommended_notional=notional,
+            experiment_name=experiment_name,
+            run_tag=run_tag,
         )
 
     # --- 1. Collect latest opportunity snapshots ---
@@ -211,6 +217,8 @@ def run_simulation_tick(
         "paper_skipped": paper_skipped,
         "elapsed_ms": round(elapsed_ms, 2),
         "candidate_decision_ids": written_ids,
+        "experiment_name": experiment_name,
+        "run_tag": run_tag,
     }
 
     # --- 5. Persist tick record ---
@@ -228,6 +236,8 @@ def run_simulation_tick(
         "policy_name": policy.policy_name,
         "policy_version": policy.policy_version,
         "summary_json": json.dumps(summary),
+        "experiment_name": experiment_name,
+        "run_tag": run_tag,
     }
     insert_simulation_tick(db_url, tick_row)
 
@@ -256,7 +266,7 @@ def run_simulation_loop(
     Returns
     -------
     dict with keys: iterations, ticks (list), total_candidates_generated,
-    total_paper_opened, total_elapsed_ms.
+    total_paper_opened, total_elapsed_ms, experiment_name, run_tag.
     """
     from funding_sim_lab.storage.schema import init_db
 
@@ -275,4 +285,6 @@ def run_simulation_loop(
         "total_candidates_generated": sum(t["candidates_generated"] for t in ticks),
         "total_paper_opened": sum(t["paper_opened"] for t in ticks),
         "total_elapsed_ms": round(sum(t["elapsed_ms"] for t in ticks), 2),
+        "experiment_name": tick_kwargs.get("experiment_name", "default"),
+        "run_tag": tick_kwargs.get("run_tag", ""),
     }

@@ -147,6 +147,9 @@ class CandidateDecisionRow(Base):
     policy_version = Column(String, nullable=True)
     depth_feasible = Column(Boolean, nullable=True)
     decision_reason_json = Column(Text, nullable=True)
+    # Phase-D experiment tagging
+    experiment_name = Column(String, index=True, nullable=True)
+    run_tag = Column(String, index=True, nullable=True)
 
 
 class SimulatedTradeRow(Base):
@@ -608,6 +611,9 @@ class SimulationTickRow(Base):
     policy_name = Column(String, nullable=True)
     policy_version = Column(String, nullable=True)
     summary_json = Column(Text, nullable=False, default="{}")
+    # Phase-D experiment tagging
+    experiment_name = Column(String, index=True, nullable=True)
+    run_tag = Column(String, index=True, nullable=True)
 
 
 def _migrate_simulation_ticks(engine) -> None:
@@ -632,6 +638,10 @@ def _migrate_candidate_decision_columns(engine) -> None:
         "ALTER TABLE candidate_decisions ADD COLUMN policy_version TEXT",
         "ALTER TABLE candidate_decisions ADD COLUMN depth_feasible INTEGER",
         "ALTER TABLE candidate_decisions ADD COLUMN decision_reason_json TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN experiment_name TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN run_tag TEXT",
+        "ALTER TABLE simulation_ticks ADD COLUMN experiment_name TEXT",
+        "ALTER TABLE simulation_ticks ADD COLUMN run_tag TEXT",
     ]
     with engine.connect() as conn:
         for sql in new_cols:

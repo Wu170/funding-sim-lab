@@ -2214,6 +2214,8 @@ def _candidate_row_to_dict(r: CandidateDecisionRow) -> dict:
         "policy_name": r.policy_name or r.model_version,
         "policy_version": r.policy_version,
         "depth_feasible": r.depth_feasible,
+        "experiment_name": r.experiment_name,
+        "run_tag": r.run_tag,
         # Legacy fields (for compatibility with old agent code)
         "symbol": r.symbol,
         "long_venue": r.long_venue,
@@ -2273,5 +2275,7 @@ def _tick_row_to_dict(r: SimulationTickRow) -> dict:
         "policy_name": r.policy_name,
         "policy_version": r.policy_version,
         "summary_json": r.summary_json,
+        "experiment_name": r.experiment_name,
+        "run_tag": r.run_tag,
     }
 

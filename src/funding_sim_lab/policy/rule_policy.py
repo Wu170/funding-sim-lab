@@ -37,12 +37,16 @@ class RuleBasedPolicy(BasePolicy):
         require_depth_feasible: bool = True,
         top_k: int = 20,
         recommended_notional: float = 5000.0,
+        experiment_name: str = "default",
+        run_tag: str = "",
     ):
         self.allowed_tiers = tuple(allowed_tiers)
         self.min_depth_adjusted_pnl_bps = min_depth_adjusted_pnl_bps
         self.require_depth_feasible = require_depth_feasible
         self.top_k = top_k
         self.recommended_notional = recommended_notional
+        self.experiment_name = experiment_name
+        self.run_tag = run_tag
 
     def decide(self, opportunities: list[dict]) -> list[CandidateDecision]:
         ts = self._now_iso()
@@ -115,6 +119,8 @@ class RuleBasedPolicy(BasePolicy):
                     policy_name=self.policy_name,
                     policy_version=self.policy_version,
                     depth_feasible=feasible,
+                    experiment_name=self.experiment_name,
+                    run_tag=self.run_tag,
                 )
             )
 
