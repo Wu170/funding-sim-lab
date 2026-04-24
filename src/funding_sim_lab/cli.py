@@ -1759,6 +1759,8 @@ def run_simulation_tick_cmd(
     top_k: int = typer.Option(20, "--top-k"),
     open_paper: bool = typer.Option(False, "--open-paper"),
     max_open_positions: Optional[int] = typer.Option(None, "--max-open-positions"),
+    experiment_name: str = typer.Option("default", "--experiment-name", help="Experiment label"),
+    run_tag: str = typer.Option("", "--run-tag", help="Run tag for this tick"),
     db_url: Optional[str] = typer.Option(None, "--db-url"),
 ) -> None:
     """Run one full simulation tick (observe → decide → act)."""
@@ -1779,6 +1781,8 @@ def run_simulation_tick_cmd(
         top_k=top_k,
         open_paper=open_paper,
         max_open_positions=max_open_positions,
+        experiment_name=experiment_name,
+        run_tag=run_tag,
     )
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
@@ -1795,6 +1799,8 @@ def run_simulation_loop_cmd(
     open_paper: bool = typer.Option(False, "--open-paper"),
     max_open_positions: Optional[int] = typer.Option(None, "--max-open-positions"),
     delay_seconds: float = typer.Option(0.0, "--delay-seconds"),
+    experiment_name: str = typer.Option("default", "--experiment-name", help="Experiment label"),
+    run_tag: str = typer.Option("", "--run-tag", help="Run tag for this loop"),
     db_url: Optional[str] = typer.Option(None, "--db-url"),
 ) -> None:
     """Run multiple simulation ticks in sequence."""
@@ -1817,6 +1823,8 @@ def run_simulation_loop_cmd(
         top_k=top_k,
         open_paper=open_paper,
         max_open_positions=max_open_positions,
+        experiment_name=experiment_name,
+        run_tag=run_tag,
     )
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
