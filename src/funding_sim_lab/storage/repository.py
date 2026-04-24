@@ -2157,3 +2157,121 @@ def signal_decision_report(
         "by_combo": by_combo,
     }
 
+
+# ---------------------------------------------------------------------------
+# candidate_decisions  (Phase A – policy layer)
+# ---------------------------------------------------------------------------
+
+from funding_sim_lab.storage.schema import CandidateDecisionRow, SimulationTickRow
+
+
+def insert_candidate_decision(db_url: str, row: dict) -> int:
+    """Insert one candidate_decision row and return the new id."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        obj = CandidateDecisionRow(**row)
+        session.add(obj)
+        session.commit()
+        session.refresh(obj)
+        return int(obj.id)
+
+
+def fetch_candidate_decisions(
+    db_url: str,
+    symbol: str | None = None,
+    policy_name: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """Return candidate_decision rows, newest-first."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(CandidateDecisionRow)
+            .order_by(CandidateDecisionRow.ts.desc(), CandidateDecisionRow.id.desc())
+        )
+        if symbol:
+            stmt = stmt.where(CandidateDecisionRow.canonical_symbol == symbol.upper())
+        if policy_name:
+            stmt = stmt.where(CandidateDecisionRow.policy_name == policy_name)
+        stmt = stmt.limit(limit)
+        rows = session.execute(stmt).scalars().all()
+    return [_candidate_row_to_dict(r) for r in rows]
+
+
+def _candidate_row_to_dict(r: CandidateDecisionRow) -> dict:
+    return {
+        "id": r.id,
+        "ts": r.ts,
+        # Prefer canonical names; fall back to legacy names
+        "canonical_symbol": r.canonical_symbol or r.symbol,
+        "long_exchange": r.long_exchange or r.long_venue,
+        "short_exchange": r.short_exchange or r.short_venue,
+        "score": r.score,
+        "quality_tier": r.quality_tier,
+        "recommended_holding_cycles": r.recommended_holding_cycles,
+        "recommended_notional": r.recommended_notional,
+        "decision_reason_json": r.decision_reason_json or r.rationale_json,
+        "policy_name": r.policy_name or r.model_version,
+        "policy_version": r.policy_version,
+        "depth_feasible": r.depth_feasible,
+        # Legacy fields (for compatibility with old agent code)
+        "symbol": r.symbol,
+        "long_venue": r.long_venue,
+        "short_venue": r.short_venue,
+        "model_version": r.model_version,
+        "expected_net_pnl_2_cycles": r.expected_net_pnl_2_cycles,
+        "loss_probability": r.loss_probability,
+        "rationale_json": r.rationale_json,
+    }
+
+
+# ---------------------------------------------------------------------------
+# simulation_ticks  (Phase B – orchestrator)
+# ---------------------------------------------------------------------------
+
+
+def insert_simulation_tick(db_url: str, row: dict) -> int:
+    """Insert one simulation_tick row and return the new id."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        obj = SimulationTickRow(**row)
+        session.add(obj)
+        session.commit()
+        session.refresh(obj)
+        return int(obj.id)
+
+
+def fetch_simulation_ticks(
+    db_url: str,
+    limit: int = 50,
+) -> list[dict]:
+    """Return simulation_tick rows, newest-first."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(SimulationTickRow)
+            .order_by(SimulationTickRow.ts.desc(), SimulationTickRow.id.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).scalars().all()
+    return [_tick_row_to_dict(r) for r in rows]
+
+
+def _tick_row_to_dict(r: SimulationTickRow) -> dict:
+    return {
+        "id": r.id,
+        "tick_id": r.tick_id,
+        "ts": r.ts,
+        "symbols_json": r.symbols_json,
+        "pairs_json": r.pairs_json,
+        "opportunities_found": r.opportunities_found,
+        "candidates_generated": r.candidates_generated,
+        "paper_opened": r.paper_opened,
+        "paper_skipped": r.paper_skipped,
+        "signals_emitted": r.signals_emitted,
+        "elapsed_ms": r.elapsed_ms,
+        "policy_name": r.policy_name,
+        "policy_version": r.policy_version,
+        "summary_json": r.summary_json,
+    }
+

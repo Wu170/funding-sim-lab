@@ -127,6 +127,7 @@ class CandidateDecisionRow(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     ts = Column(String, index=True, nullable=False)
+    # Legacy agent columns — kept for backward compat, filled by to_db_row()
     model_version = Column(String, nullable=False)
     symbol = Column(String, index=True, nullable=False)
     long_venue = Column(String, nullable=False)
@@ -136,6 +137,16 @@ class CandidateDecisionRow(Base):
     loss_probability = Column(Float, nullable=False)
     recommended_holding_cycles = Column(Integer, nullable=False)
     rationale_json = Column(Text, nullable=False)
+    # Phase-A policy layer additions (nullable — existing rows stay intact)
+    canonical_symbol = Column(String, index=True, nullable=True)
+    long_exchange = Column(String, index=True, nullable=True)
+    short_exchange = Column(String, index=True, nullable=True)
+    quality_tier = Column(String, nullable=True)
+    recommended_notional = Column(Float, nullable=True)
+    policy_name = Column(String, index=True, nullable=True)
+    policy_version = Column(String, nullable=True)
+    depth_feasible = Column(Boolean, nullable=True)
+    decision_reason_json = Column(Text, nullable=True)
 
 
 class SimulatedTradeRow(Base):
@@ -572,6 +583,65 @@ def _migrate_signal_decisions(engine) -> None:
     SignalDecisionRow.__table__.create(bind=engine, checkfirst=True)
 
 
+class SimulationTickRow(Base):
+    """One simulation tick — a single pass through the observe→decide→act loop.
+
+    Written by ``run_simulation_tick`` in the orchestrator.
+    """
+
+    __tablename__ = "simulation_ticks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tick_id = Column(String, unique=True, nullable=False)
+    ts = Column(String, index=True, nullable=False)
+
+    symbols_json = Column(Text, nullable=False, default="[]")
+    pairs_json = Column(Text, nullable=False, default="[]")
+
+    opportunities_found = Column(Integer, nullable=False, default=0)
+    candidates_generated = Column(Integer, nullable=False, default=0)
+    paper_opened = Column(Integer, nullable=False, default=0)
+    paper_skipped = Column(Integer, nullable=False, default=0)
+    signals_emitted = Column(Integer, nullable=False, default=0)
+
+    elapsed_ms = Column(Float, nullable=True)
+    policy_name = Column(String, nullable=True)
+    policy_version = Column(String, nullable=True)
+    summary_json = Column(Text, nullable=False, default="{}")
+
+
+def _migrate_simulation_ticks(engine) -> None:
+    """Create simulation_ticks table if not yet present."""
+    SimulationTickRow.__table__.create(bind=engine, checkfirst=True)
+
+
+def _migrate_candidate_decision_columns(engine) -> None:
+    """Add Phase-A policy layer columns to existing candidate_decisions table.
+
+    Safe to call on both fresh and existing databases — failures are swallowed.
+    """
+    from sqlalchemy import text
+
+    new_cols = [
+        "ALTER TABLE candidate_decisions ADD COLUMN canonical_symbol TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN long_exchange TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN short_exchange TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN quality_tier TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN recommended_notional REAL",
+        "ALTER TABLE candidate_decisions ADD COLUMN policy_name TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN policy_version TEXT",
+        "ALTER TABLE candidate_decisions ADD COLUMN depth_feasible INTEGER",
+        "ALTER TABLE candidate_decisions ADD COLUMN decision_reason_json TEXT",
+    ]
+    with engine.connect() as conn:
+        for sql in new_cols:
+            try:
+                conn.execute(text(sql))
+                conn.commit()
+            except Exception:
+                pass  # column already exists
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)
@@ -580,3 +650,5 @@ def init_db(db_url: str) -> None:
     _migrate_paper_tables(engine)
     _migrate_signal_events(engine)
     _migrate_signal_decisions(engine)
+    _migrate_candidate_decision_columns(engine)   # Phase A
+    _migrate_simulation_ticks(engine)              # Phase B

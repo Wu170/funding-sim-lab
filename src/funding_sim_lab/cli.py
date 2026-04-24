@@ -1639,5 +1639,277 @@ def execution_report_cmd(
     typer.echo(json.dumps(execution_report(_db_url, symbol=symbol, pair=pair), ensure_ascii=False, indent=2))
 
 
+# ---------------------------------------------------------------------------
+# Phase A — Decision Policy Layer
+# ---------------------------------------------------------------------------
+
+
+@app.command("decide-candidates-once")
+def decide_candidates_once_cmd(
+    policy: str = typer.Option("rule_based", "--policy", help="rule_based | model_policy"),
+    tiers: Optional[List[str]] = typer.Option(None, "--tiers", help="Allowed tiers (e.g. A B)"),
+    symbols: Optional[List[str]] = typer.Option(None, "--symbols", help="Filter by canonical symbols"),
+    pairs: Optional[List[str]] = typer.Option(None, "--pairs", help="Filter by long:short pairs"),
+    notional: float = typer.Option(5000.0, "--notional"),
+    top_k: int = typer.Option(20, "--top-k"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Run decision policy on latest opportunity snapshots and persist candidate_decisions."""
+    from funding_sim_lab.policy.model_policy import ModelPolicy
+    from funding_sim_lab.policy.rule_policy import RuleBasedPolicy
+    from funding_sim_lab.storage.repository import (
+        fetch_opportunity_snapshots,
+        insert_candidate_decision,
+    )
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    _tiers = tuple(tiers) if tiers else ("A", "B")
+    if policy == "model_policy":
+        _policy = ModelPolicy(allowed_tiers=_tiers, top_k=top_k, recommended_notional=notional)
+    else:
+        _policy = RuleBasedPolicy(allowed_tiers=_tiers, top_k=top_k, recommended_notional=notional)
+
+    # Collect opportunity snapshots
+    all_opps: list[dict] = []
+    if symbols:
+        for sym in symbols:
+            all_opps.extend(fetch_opportunity_snapshots(_db_url, symbol=sym, limit=200))
+    else:
+        all_opps = fetch_opportunity_snapshots(_db_url, limit=500)
+
+    if pairs:
+        pair_set = set()
+        for p in pairs:
+            lo, sh = p.split(":", 1)
+            pair_set.add((lo.lower(), sh.lower()))
+        all_opps = [
+            o for o in all_opps
+            if ((o.get("long_exchange") or "").lower(), (o.get("short_exchange") or "").lower()) in pair_set
+        ]
+
+    decisions = _policy.decide(all_opps)
+    written_ids = []
+    for dec in decisions:
+        did = insert_candidate_decision(_db_url, dec.to_db_row())
+        written_ids.append(did)
+
+    typer.echo(json.dumps({
+        "policy_name": _policy.policy_name,
+        "policy_version": _policy.policy_version,
+        "opportunities_evaluated": len(all_opps),
+        "candidates_generated": len(decisions),
+        "written_ids": written_ids,
+        "top5": [
+            {
+                "symbol": d.canonical_symbol,
+                "pair": f"{d.long_exchange}:{d.short_exchange}",
+                "tier": d.quality_tier,
+                "score": round(d.score, 2),
+            }
+            for d in decisions[:5]
+        ],
+    }, ensure_ascii=False, indent=2))
+
+
+@app.command("show-candidate-decisions")
+def show_candidate_decisions_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    policy: Optional[str] = typer.Option(None, "--policy", help="Filter by policy_name"),
+    limit: int = typer.Option(20, "--limit"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Show candidate decisions from the policy layer."""
+    from funding_sim_lab.storage.repository import fetch_candidate_decisions
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    rows = fetch_candidate_decisions(_db_url, symbol=symbol, policy_name=policy, limit=limit)
+
+    # Apply pair filter
+    if pair:
+        lo, sh = pair.split(":", 1)
+        rows = [
+            r for r in rows
+            if r.get("long_exchange") == lo.lower() and r.get("short_exchange") == sh.lower()
+        ]
+
+    typer.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Phase B — Simulation Orchestrator
+# ---------------------------------------------------------------------------
+
+
+@app.command("run-simulation-tick")
+def run_simulation_tick_cmd(
+    policy: str = typer.Option("rule_based", "--policy"),
+    tiers: Optional[List[str]] = typer.Option(None, "--tiers"),
+    symbols: Optional[List[str]] = typer.Option(None, "--symbols"),
+    pairs: Optional[List[str]] = typer.Option(None, "--pairs"),
+    notional: float = typer.Option(5000.0, "--notional"),
+    top_k: int = typer.Option(20, "--top-k"),
+    open_paper: bool = typer.Option(False, "--open-paper"),
+    max_open_positions: Optional[int] = typer.Option(None, "--max-open-positions"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Run one full simulation tick (observe → decide → act)."""
+    from funding_sim_lab.orchestrator.runner import run_simulation_tick
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    result = run_simulation_tick(
+        db_url=_db_url,
+        symbols=symbols or None,
+        pairs=pairs or None,
+        policy_name=policy,
+        allowed_tiers=tuple(tiers) if tiers else ("A", "B"),
+        notional=notional,
+        top_k=top_k,
+        open_paper=open_paper,
+        max_open_positions=max_open_positions,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("run-simulation-loop")
+def run_simulation_loop_cmd(
+    iterations: int = typer.Option(3, "--iterations"),
+    policy: str = typer.Option("rule_based", "--policy"),
+    tiers: Optional[List[str]] = typer.Option(None, "--tiers"),
+    symbols: Optional[List[str]] = typer.Option(None, "--symbols"),
+    pairs: Optional[List[str]] = typer.Option(None, "--pairs"),
+    notional: float = typer.Option(5000.0, "--notional"),
+    top_k: int = typer.Option(20, "--top-k"),
+    open_paper: bool = typer.Option(False, "--open-paper"),
+    max_open_positions: Optional[int] = typer.Option(None, "--max-open-positions"),
+    delay_seconds: float = typer.Option(0.0, "--delay-seconds"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Run multiple simulation ticks in sequence."""
+    from funding_sim_lab.orchestrator.runner import run_simulation_loop
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    result = run_simulation_loop(
+        db_url=_db_url,
+        iterations=iterations,
+        delay_seconds=delay_seconds,
+        symbols=symbols or None,
+        pairs=pairs or None,
+        policy_name=policy,
+        allowed_tiers=tuple(tiers) if tiers else ("A", "B"),
+        notional=notional,
+        top_k=top_k,
+        open_paper=open_paper,
+        max_open_positions=max_open_positions,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("show-simulation-ticks")
+def show_simulation_ticks_cmd(
+    limit: int = typer.Option(20, "--limit"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Show the most recent simulation ticks."""
+    from funding_sim_lab.storage.repository import fetch_simulation_ticks
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(json.dumps(fetch_simulation_ticks(_db_url, limit=limit), ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Phase C — Shadow Comparison Reports
+# ---------------------------------------------------------------------------
+
+
+@app.command("shadow-comparison-report")
+def shadow_comparison_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Side-by-side comparison: signal_events baseline vs candidate_decisions policy."""
+    from funding_sim_lab.reports.shadow_comparison import shadow_comparison_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(
+        json.dumps(
+            shadow_comparison_report(_db_url, symbol=symbol, pair=pair),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+@app.command("candidate-overlap-report")
+def candidate_overlap_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Venn diagram: which combos appear in signal_events vs candidate_decisions."""
+    from funding_sim_lab.reports.shadow_comparison import candidate_overlap_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(
+        json.dumps(
+            candidate_overlap_report(_db_url, symbol=symbol, pair=pair),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+@app.command("decision-vs-paper-report")
+def decision_vs_paper_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Show which candidate decisions were realized as paper positions and their PnL."""
+    from funding_sim_lab.reports.shadow_comparison import decision_vs_paper_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(
+        json.dumps(
+            decision_vs_paper_report(_db_url, symbol=symbol, pair=pair),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
 if __name__ == "__main__":
     app()
