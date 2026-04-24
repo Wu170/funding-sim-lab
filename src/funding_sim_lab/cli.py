@@ -1522,5 +1522,122 @@ def signal_decision_report_cmd(
     )
 
 
+# ---------------------------------------------------------------------------
+# Approved-signal → paper execution commands
+# ---------------------------------------------------------------------------
+
+
+@app.command("show-approved-signals")
+def show_approved_signals_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    limit: int = typer.Option(50, "--limit"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Show signals that have been approved and are awaiting execution."""
+    from funding_sim_lab.storage.repository import (
+        fetch_signal_decisions,
+        fetch_signal_events,
+    )
+    from funding_sim_lab.storage.schema import SignalEventRow, init_db
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    # Fetch latest-approved decisions (not yet executed)
+    all_decs = fetch_signal_decisions(_db_url, decision_status="approved", limit=limit * 5)
+    # De-dup: latest per signal_event_id
+    latest: dict[int, dict] = {}
+    for d in all_decs:
+        sid = d["signal_event_id"]
+        if sid not in latest:
+            latest[sid] = d
+
+    # Remove already-executed ones
+    exec_decs = fetch_signal_decisions(_db_url, limit=100000)
+    executed_sids: set[int] = {
+        d["signal_event_id"] for d in exec_decs
+        if d["decision_status"] in ("executed", "executed_skipped")
+    }
+    pending_exec = {sid: d for sid, d in latest.items() if sid not in executed_sids}
+
+    # Enrich with signal data
+    engine = create_engine(_db_url, future=True)
+    rows = []
+    for sid, dec in pending_exec.items():
+        from funding_sim_lab.storage.repository import _signal_row_to_dict
+        with Session(engine) as session:
+            sig = session.get(SignalEventRow, sid)
+            if sig is None:
+                continue
+            sig_dict = _signal_row_to_dict(sig)
+        if symbol and sig_dict["canonical_symbol"] != symbol.upper():
+            continue
+        if pair:
+            lo, sh = pair.split(":", 1)
+            if sig_dict["long_exchange"] != lo.lower() or sig_dict["short_exchange"] != sh.lower():
+                continue
+        rows.append({**dec, "signal": sig_dict})
+
+    rows.sort(
+        key=lambda r: (
+            {"A": 0, "B": 1}.get(r["signal"]["quality_tier"], 99),
+            -(r["signal"]["depth_adjusted_pnl_bps"] or 0),
+        )
+    )
+    typer.echo(json.dumps(rows[:limit], ensure_ascii=False, indent=2))
+
+
+@app.command("execute-approved-signals")
+def execute_approved_signals_cmd(
+    tiers: Optional[List[str]] = typer.Option(None, "--tiers", help="Allowed tiers, e.g. A B"),
+    max_open_positions: Optional[int] = typer.Option(None, "--max-open-positions"),
+    notional: float = typer.Option(5000.0, "--notional"),
+    planned_holding_cycles: int = typer.Option(1, "--planned-holding-cycles"),
+    operator: str = typer.Option("executor", "--operator"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Execute paper positions for all approved signals."""
+    from funding_sim_lab.signals.executor import execute_approved_signals
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    _tiers = tiers or ["A", "B"]
+    result = execute_approved_signals(
+        db_url=_db_url,
+        allowed_tiers=_tiers,
+        max_open_positions=max_open_positions,
+        notional=notional,
+        planned_holding_cycles=planned_holding_cycles,
+        operator=operator,
+        dry_run=dry_run,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("execution-report")
+def execution_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Aggregate report: approved signals → paper executions → PnL outcomes."""
+    from funding_sim_lab.signals.executor import execution_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(json.dumps(execution_report(_db_url, symbol=symbol, pair=pair), ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()
