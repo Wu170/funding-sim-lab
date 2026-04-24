@@ -496,9 +496,56 @@ def _migrate_paper_tables(engine) -> None:
     PaperPositionEventRow.__table__.create(bind=engine, checkfirst=True)
 
 
+class SignalEventRow(Base):
+    """One standardised signal emitted when a qualifying opportunity is found.
+
+    Signals are read-only records — they are never mutated after creation.
+    ``delivery_status`` is set at write time and updated if a webhook is retried.
+
+    Lifecycle: pending → delivered / failed / skipped
+    """
+
+    __tablename__ = "signal_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ts = Column(String, index=True, nullable=False)          # ISO-8601 UTC
+    source_run_id = Column(String, index=True, nullable=False)
+
+    canonical_symbol = Column(String, index=True, nullable=False)
+    long_exchange = Column(String, index=True, nullable=False)
+    short_exchange = Column(String, index=True, nullable=False)
+
+    quality_tier = Column(String, nullable=False)            # A / B / C / none
+    funding_edge_bps = Column(Float, nullable=True)
+    depth_adjusted_pnl_bps = Column(Float, nullable=True)
+    total_entry_cost_bps = Column(Float, nullable=True)
+    notional = Column(Float, nullable=True)
+    depth_feasible = Column(Boolean, nullable=False, default=True)
+    expected_next_funding_at = Column(String, nullable=True)
+
+    signal_type = Column(String, nullable=False)             # tier_a_opportunity / tier_b_opportunity
+    signal_reason = Column(String, nullable=True)            # human-readable explanation
+
+    # delivery
+    delivery_status = Column(String, nullable=False, default="pending")   # pending / delivered / failed / skipped
+    sinks_json = Column(Text, nullable=False, default="[]")               # list of sinks attempted
+
+    # link to paper position opened as a result of this signal (optional)
+    paper_position_id = Column(Integer, nullable=True, index=True)
+
+    # full opportunity snapshot payload for replay
+    payload_json = Column(Text, nullable=False, default="{}")
+
+
+def _migrate_signal_events(engine) -> None:
+    """Create signal_events table if not yet present."""
+    SignalEventRow.__table__.create(bind=engine, checkfirst=True)
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)
     _migrate_orderbook_columns(engine)
     _migrate_opportunity_table(engine)
     _migrate_paper_tables(engine)
+    _migrate_signal_events(engine)

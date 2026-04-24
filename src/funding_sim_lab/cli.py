@@ -1,6 +1,6 @@
 import json
 import time
-from typing import Optional
+from typing import List, Optional
 
 import typer
 
@@ -1282,6 +1282,136 @@ def shadow_report_cmd(
     init_db(_db_url)
 
     typer.echo(json.dumps(shadow_report(_db_url, symbol=symbol, pair=pair), ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Signal bridge commands
+# ---------------------------------------------------------------------------
+
+
+@app.command("emit-signals-once")
+def emit_signals_once_cmd(
+    symbols: Optional[List[str]] = typer.Option(None, "--symbols", help="Symbols to monitor"),
+    pairs: Optional[List[str]] = typer.Option(None, "--pairs", help="Exchange pairs (long:short)"),
+    tiers: Optional[List[str]] = typer.Option(None, "--tiers", help="Allowed quality tiers (A,B)"),
+    notional: float = typer.Option(5000.0, "--notional"),
+    levels: int = typer.Option(15, "--levels"),
+    sinks: Optional[List[str]] = typer.Option(None, "--sink", help="Sinks: db, stdout, webhook"),
+    webhook_url: Optional[str] = typer.Option(None, "--webhook-url"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Run one monitoring pass and emit qualifying signals."""
+    from funding_sim_lab.signals.bridge import emit_signals_once
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    _symbols = symbols or []
+    _pairs = [tuple(p.split(":", 1)) for p in (pairs or [])]
+    _tiers = tiers or ["A", "B"]
+    _sinks = sinks or ["db", "stdout"]
+
+    result = emit_signals_once(
+        db_url=_db_url,
+        symbols=_symbols,
+        pairs=_pairs,
+        allowed_tiers=_tiers,
+        notional=notional,
+        levels=levels,
+        sinks=_sinks,
+        webhook_url=webhook_url,
+    )
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("run-signal-bridge")
+def run_signal_bridge_cmd(
+    symbols: Optional[List[str]] = typer.Option(None, "--symbols"),
+    pairs: Optional[List[str]] = typer.Option(None, "--pairs", help="Exchange pairs (long:short)"),
+    tiers: Optional[List[str]] = typer.Option(None, "--tiers"),
+    notional: float = typer.Option(5000.0, "--notional"),
+    levels: int = typer.Option(15, "--levels"),
+    poll_seconds: float = typer.Option(30.0, "--poll-seconds"),
+    iterations: int = typer.Option(100, "--iterations"),
+    cooldown_seconds: float = typer.Option(0.0, "--cooldown-seconds"),
+    sinks: Optional[List[str]] = typer.Option(None, "--sink"),
+    webhook_url: Optional[str] = typer.Option(None, "--webhook-url"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Run the signal bridge loop continuously."""
+    from funding_sim_lab.signals.bridge import run_signal_bridge
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    _symbols = symbols or []
+    _pairs = [tuple(p.split(":", 1)) for p in (pairs or [])]
+    _tiers = tiers or ["A", "B"]
+    _sinks = sinks or ["db", "stdout"]
+
+    summaries = run_signal_bridge(
+        db_url=_db_url,
+        symbols=_symbols,
+        pairs=_pairs,
+        allowed_tiers=_tiers,
+        notional=notional,
+        levels=levels,
+        poll_seconds=poll_seconds,
+        iterations=iterations,
+        cooldown_seconds=cooldown_seconds,
+        sinks=_sinks,
+        webhook_url=webhook_url,
+    )
+    typer.echo(json.dumps(summaries, ensure_ascii=False, indent=2))
+
+
+@app.command("show-signal-events")
+def show_signal_events_cmd(
+    signal_type: Optional[str] = typer.Option(None, "--signal-type"),
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    status: Optional[str] = typer.Option(None, "--status"),
+    limit: int = typer.Option(50, "--limit"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Display signal events from the database."""
+    from funding_sim_lab.storage.repository import fetch_signal_events
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    rows = fetch_signal_events(
+        _db_url,
+        signal_type=signal_type,
+        symbol=symbol,
+        pair=pair,
+        delivery_status=status,
+        limit=limit,
+    )
+    typer.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+
+
+@app.command("signal-report")
+def signal_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Aggregate report on signal events, with paper position PnL linkage."""
+    from funding_sim_lab.storage.repository import signal_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(json.dumps(signal_report(_db_url, symbol=symbol, pair=pair), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

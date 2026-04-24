@@ -1746,3 +1746,175 @@ def paper_position_report(
     }
 
 
+# ---------- signal events ----------
+
+from funding_sim_lab.storage.schema import SignalEventRow
+
+
+def insert_signal_event(db_url: str, row: dict) -> int:
+    """Insert one signal event row and return its id."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        obj = SignalEventRow(**row)
+        session.add(obj)
+        session.commit()
+        session.refresh(obj)
+        return int(obj.id)
+
+
+def fetch_signal_events(
+    db_url: str,
+    signal_type: str | None = None,
+    symbol: str | None = None,
+    pair: str | None = None,          # "bybit:bitunix"
+    delivery_status: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """Return signal events newest-first."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(SignalEventRow).order_by(
+            SignalEventRow.ts.desc(), SignalEventRow.id.desc()
+        )
+        if signal_type:
+            stmt = stmt.where(SignalEventRow.signal_type == signal_type)
+        if symbol:
+            stmt = stmt.where(SignalEventRow.canonical_symbol == symbol.upper())
+        if pair:
+            lo, sh = pair.split(":", 1)
+            stmt = stmt.where(SignalEventRow.long_exchange == lo.lower())
+            stmt = stmt.where(SignalEventRow.short_exchange == sh.lower())
+        if delivery_status:
+            stmt = stmt.where(SignalEventRow.delivery_status == delivery_status)
+        stmt = stmt.limit(limit)
+        rows = session.execute(stmt).scalars().all()
+    return [_signal_row_to_dict(r) for r in rows]
+
+
+def update_signal_event(db_url: str, signal_id: int, updates: dict) -> bool:
+    """Apply field updates to an existing signal event (e.g. delivery_status)."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        row = session.get(SignalEventRow, signal_id)
+        if row is None:
+            return False
+        for k, v in updates.items():
+            setattr(row, k, v)
+        session.commit()
+    return True
+
+
+def _signal_row_to_dict(r: SignalEventRow) -> dict:
+    return {
+        "id": r.id,
+        "ts": r.ts,
+        "source_run_id": r.source_run_id,
+        "canonical_symbol": r.canonical_symbol,
+        "long_exchange": r.long_exchange,
+        "short_exchange": r.short_exchange,
+        "quality_tier": r.quality_tier,
+        "funding_edge_bps": r.funding_edge_bps,
+        "depth_adjusted_pnl_bps": r.depth_adjusted_pnl_bps,
+        "total_entry_cost_bps": r.total_entry_cost_bps,
+        "notional": r.notional,
+        "depth_feasible": bool(r.depth_feasible),
+        "expected_next_funding_at": r.expected_next_funding_at,
+        "signal_type": r.signal_type,
+        "signal_reason": r.signal_reason,
+        "delivery_status": r.delivery_status,
+        "sinks_json": r.sinks_json,
+        "paper_position_id": r.paper_position_id,
+        "payload_json": r.payload_json,
+    }
+
+
+def signal_report(
+    db_url: str,
+    symbol: str | None = None,
+    pair: str | None = None,
+) -> dict:
+    """Aggregate report over signal_events.
+
+    Returns:
+      total, tier_a_count, tier_b_count,
+      delivery stats,
+      by_combo breakdown (with signal count and paper PnL alignment),
+      signals_with_positive_paper_result
+    """
+    all_rows = fetch_signal_events(db_url, limit=10000)
+    if symbol:
+        all_rows = [r for r in all_rows if r["canonical_symbol"] == symbol.upper()]
+    if pair:
+        lo, sh = pair.split(":", 1)
+        all_rows = [
+            r for r in all_rows
+            if r["long_exchange"] == lo.lower() and r["short_exchange"] == sh.lower()
+        ]
+
+    total = len(all_rows)
+    tier_a = sum(1 for r in all_rows if r["signal_type"] == "tier_a_opportunity")
+    tier_b = sum(1 for r in all_rows if r["signal_type"] == "tier_b_opportunity")
+    delivered = sum(1 for r in all_rows if r["delivery_status"] == "delivered")
+    failed = sum(1 for r in all_rows if r["delivery_status"] == "failed")
+    skipped = sum(1 for r in all_rows if r["delivery_status"] == "skipped")
+
+    # per-combo breakdown
+    groups: dict[tuple, list] = {}
+    for r in all_rows:
+        k = (r["canonical_symbol"], r["long_exchange"], r["short_exchange"])
+        groups.setdefault(k, []).append(r)
+
+    # Check which signals have associated paper positions with positive PnL
+    # We need to join with paper_positions — fetch them separately
+    all_paper = fetch_paper_positions(db_url, limit=10000)
+    paper_by_id = {p["id"]: p for p in all_paper}
+
+    signals_with_positive_paper = 0
+    signals_with_paper_linked = 0
+    for r in all_rows:
+        pid = r.get("paper_position_id")
+        if pid is not None:
+            signals_with_paper_linked += 1
+            pp = paper_by_id.get(pid)
+            if pp and pp.get("realized_net_pnl_bps") is not None and float(pp["realized_net_pnl_bps"]) > 0:
+                signals_with_positive_paper += 1
+
+    by_combo = []
+    for (sym, le, se), grp in groups.items():
+        ta = sum(1 for r in grp if r["signal_type"] == "tier_a_opportunity")
+        tb = sum(1 for r in grp if r["signal_type"] == "tier_b_opportunity")
+        linked = [
+            r for r in grp
+            if r.get("paper_position_id") is not None
+            and paper_by_id.get(r["paper_position_id"]) is not None
+            and paper_by_id[r["paper_position_id"]].get("realized_net_pnl_bps") is not None
+        ]
+        linked_pnl = [float(paper_by_id[r["paper_position_id"]]["realized_net_pnl_bps"]) for r in linked]
+        by_combo.append({
+            "canonical_symbol": sym,
+            "long_exchange": le,
+            "short_exchange": se,
+            "total_signals": len(grp),
+            "tier_a_count": ta,
+            "tier_b_count": tb,
+            "avg_depth_adjusted_pnl_bps": round(
+                sum(float(r["depth_adjusted_pnl_bps"]) for r in grp if r["depth_adjusted_pnl_bps"] is not None)
+                / max(1, sum(1 for r in grp if r["depth_adjusted_pnl_bps"] is not None)), 4
+            ) if any(r["depth_adjusted_pnl_bps"] is not None for r in grp) else None,
+            "paper_positions_linked": len(linked),
+            "avg_paper_pnl_bps": round(sum(linked_pnl) / len(linked_pnl), 4) if linked_pnl else None,
+            "paper_win_rate": round(sum(1 for v in linked_pnl if v > 0) / len(linked_pnl), 4) if linked_pnl else None,
+        })
+    by_combo.sort(key=lambda r: r["total_signals"], reverse=True)
+
+    return {
+        "total_signals": total,
+        "tier_a_count": tier_a,
+        "tier_b_count": tier_b,
+        "delivered": delivered,
+        "failed": failed,
+        "skipped": skipped,
+        "signals_with_paper_linked": signals_with_paper_linked,
+        "signals_with_positive_paper_result": signals_with_positive_paper,
+        "by_combo": by_combo,
+    }

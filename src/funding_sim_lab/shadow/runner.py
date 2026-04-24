@@ -36,6 +36,7 @@ from funding_sim_lab.paper.engine import (
 from funding_sim_lab.storage.repository import (
     fetch_open_paper_positions,
     fetch_paper_positions,
+    fetch_opportunity_snapshots,
     paper_position_report as _repo_report,
 )
 from funding_sim_lab.storage.schema import init_db
@@ -57,8 +58,18 @@ def run_shadow_iteration(
     min_depth_adjusted_pnl_bps: float | None = None,
     connectors: dict | None = None,
     iteration_index: int = 0,
+    # Signal bridge options (optional — disabled by default to preserve Phase 13 behaviour)
+    emit_signal_sinks: Sequence[str] | None = None,
+    signal_webhook_url: str | None = None,
 ) -> dict:
-    """Run one pass of: monitor → open → step.
+    """Run one pass of: monitor → signal-emit → open → step.
+
+    Parameters
+    ----------
+    emit_signal_sinks:
+        If provided (e.g. ``("db",)``), qualifying opportunities are also
+        written as ``signal_events`` via the bridge.  When ``None``, no
+        signals are emitted (backwards-compatible default).
 
     Returns a summary dict suitable for JSON serialisation.
     """
@@ -74,7 +85,42 @@ def run_shadow_iteration(
         connectors=connectors,
     )
 
-    # 2. Open: create new paper positions respecting risk controls
+    # 2. (Optional) Emit signals for qualifying opportunities
+    signals_emitted = 0
+    signal_ids_by_combo: dict[tuple[str, str, str], int] = {}
+    if emit_signal_sinks is not None:
+        from funding_sim_lab.signals.bridge import emit_signals
+
+        latest_snaps = fetch_opportunity_snapshots(db_url, limit=500)
+        seen_combos: set[tuple[str, str, str]] = set()
+        candidates: list[dict] = []
+        sym_filter = [s.upper() for s in symbols]
+        for snap in latest_snaps:
+            key = (snap["canonical_symbol"], snap["long_exchange"], snap["short_exchange"])
+            if key in seen_combos:
+                continue
+            if snap["canonical_symbol"] not in sym_filter:
+                continue
+            if pairs and (snap["long_exchange"], snap["short_exchange"]) not in pairs:
+                continue
+            seen_combos.add(key)
+            candidates.append(snap)
+
+        emitted = emit_signals(
+            db_url=db_url,
+            opportunities=candidates,
+            sinks=emit_signal_sinks,
+            webhook_url=signal_webhook_url,
+            allowed_tiers=list(allowed_tiers),
+        )
+        signals_emitted = len(emitted)
+        for sig in emitted:
+            key = (sig["canonical_symbol"], sig["long_exchange"], sig["short_exchange"])
+            sid = sig.get("_signal_id")
+            if sid is not None:
+                signal_ids_by_combo[key] = sid
+
+    # 3. Open: create new paper positions respecting risk controls
     open_result = open_from_opportunity_snapshots(
         db_url=db_url,
         symbols=symbols,
@@ -85,7 +131,21 @@ def run_shadow_iteration(
         min_depth_adjusted_pnl_bps=min_depth_adjusted_pnl_bps,
     )
 
-    # 3. Step: close positions past their funding deadline
+    # 4. Link newly opened positions to their signals (if any)
+    if signal_ids_by_combo and open_result["position_ids"]:
+        from funding_sim_lab.signals.bridge import link_signal_to_paper_position
+        from funding_sim_lab.storage.repository import fetch_paper_positions as _fp
+
+        new_positions = _fp(db_url, status="open", limit=1000)
+        new_ids = set(open_result["position_ids"])
+        for pos in new_positions:
+            if pos["id"] not in new_ids:
+                continue
+            key = (pos["canonical_symbol"], pos["long_exchange"], pos["short_exchange"])
+            if key in signal_ids_by_combo:
+                link_signal_to_paper_position(db_url, signal_ids_by_combo[key], pos["id"])
+
+    # 5. Step: close positions past their funding deadline
     step_result = advance_paper_positions(db_url)
 
     # Snapshot current state for the summary
@@ -106,6 +166,7 @@ def run_shadow_iteration(
             "tier_a": monitor_result.get("tier_a", 0),
             "tier_b": monitor_result.get("tier_b", 0),
         },
+        "signals_emitted": signals_emitted,
         "opened": open_result["opened"],
         "skipped_cooldown": open_result.get("skipped_cooldown", 0),
         "skipped_tier": open_result.get("skipped_tier", 0),
