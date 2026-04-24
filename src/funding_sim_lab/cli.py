@@ -1414,5 +1414,113 @@ def signal_report_cmd(
     typer.echo(json.dumps(signal_report(_db_url, symbol=symbol, pair=pair), ensure_ascii=False, indent=2))
 
 
+# ---------------------------------------------------------------------------
+# Signal decision / manual approval commands
+# ---------------------------------------------------------------------------
+
+
+@app.command("show-pending-signals")
+def show_pending_signals_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    limit: int = typer.Option(50, "--limit"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """List signals waiting for a human decision, sorted by tier then PnL."""
+    from funding_sim_lab.signals.receiver import consume_from_db
+    from funding_sim_lab.storage.repository import fetch_pending_signal_decisions
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    # Auto-create decision rows for any signals that don't have one yet
+    consume_from_db(_db_url)
+
+    rows = fetch_pending_signal_decisions(_db_url, symbol=symbol, pair=pair, limit=limit)
+    typer.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+
+
+@app.command("ack-signal")
+def ack_signal_cmd(
+    signal_id: int = typer.Option(..., "--signal-id"),
+    operator: str = typer.Option("operator", "--operator"),
+    reason: Optional[str] = typer.Option(None, "--reason"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Acknowledge a signal — mark that an operator has seen it."""
+    from funding_sim_lab.signals.receiver import acknowledge_signal
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    result = acknowledge_signal(_db_url, signal_id, operator=operator, reason=reason)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("approve-signal")
+def approve_signal_cmd(
+    signal_id: int = typer.Option(..., "--signal-id"),
+    operator: str = typer.Option("operator", "--operator"),
+    reason: Optional[str] = typer.Option(None, "--reason"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Approve a signal — clear it for potential execution."""
+    from funding_sim_lab.signals.receiver import approve_signal
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    result = approve_signal(_db_url, signal_id, operator=operator, reason=reason)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("reject-signal")
+def reject_signal_cmd(
+    signal_id: int = typer.Option(..., "--signal-id"),
+    operator: str = typer.Option("operator", "--operator"),
+    reason: Optional[str] = typer.Option(None, "--reason"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Reject a signal — it will not proceed to execution."""
+    from funding_sim_lab.signals.receiver import reject_signal
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    result = reject_signal(_db_url, signal_id, operator=operator, reason=reason)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("signal-decision-report")
+def signal_decision_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Aggregate report: signals, decisions, and paper PnL alignment."""
+    from funding_sim_lab.storage.repository import signal_decision_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(
+        json.dumps(
+            signal_decision_report(_db_url, symbol=symbol, pair=pair),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
 if __name__ == "__main__":
     app()

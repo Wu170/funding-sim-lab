@@ -1918,3 +1918,242 @@ def signal_report(
         "signals_with_positive_paper_result": signals_with_positive_paper,
         "by_combo": by_combo,
     }
+
+
+# ---------- signal decisions ----------
+
+from funding_sim_lab.storage.schema import SignalDecisionRow
+
+
+def insert_signal_decision(db_url: str, row: dict) -> int:
+    """Insert a new signal decision record; return its id."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        obj = SignalDecisionRow(**row)
+        session.add(obj)
+        session.commit()
+        session.refresh(obj)
+        return int(obj.id)
+
+
+def fetch_signal_decisions(
+    db_url: str,
+    signal_event_id: int | None = None,
+    decision_status: str | None = None,
+    operator: str | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    """Return signal decision rows newest-first."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = select(SignalDecisionRow).order_by(
+            SignalDecisionRow.created_at.desc(), SignalDecisionRow.id.desc()
+        )
+        if signal_event_id is not None:
+            stmt = stmt.where(SignalDecisionRow.signal_event_id == signal_event_id)
+        if decision_status:
+            stmt = stmt.where(SignalDecisionRow.decision_status == decision_status)
+        if operator:
+            stmt = stmt.where(SignalDecisionRow.operator == operator)
+        stmt = stmt.limit(limit)
+        rows = session.execute(stmt).scalars().all()
+    return [_decision_row_to_dict(r) for r in rows]
+
+
+def get_latest_signal_decision(db_url: str, signal_event_id: int) -> dict | None:
+    """Return the most-recent decision for a signal, or None."""
+    rows = fetch_signal_decisions(db_url, signal_event_id=signal_event_id, limit=1)
+    return rows[0] if rows else None
+
+
+def update_signal_decision(db_url: str, decision_id: int, updates: dict) -> bool:
+    """Update fields on an existing signal_decisions row."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        row = session.get(SignalDecisionRow, decision_id)
+        if row is None:
+            return False
+        for k, v in updates.items():
+            setattr(row, k, v)
+        session.commit()
+    return True
+
+
+def _decision_row_to_dict(r: SignalDecisionRow) -> dict:
+    return {
+        "id": r.id,
+        "signal_event_id": r.signal_event_id,
+        "decision_status": r.decision_status,
+        "decision_reason": r.decision_reason,
+        "operator": r.operator,
+        "created_at": r.created_at,
+        "updated_at": r.updated_at,
+    }
+
+
+def fetch_pending_signal_decisions(
+    db_url: str,
+    symbol: str | None = None,
+    pair: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """Return signal events whose latest decision has status 'new',
+    enriched with signal event metadata, sorted by tier then pnl.
+    """
+    # Fetch ALL decisions so we can find the latest per signal
+    all_decs = fetch_signal_decisions(db_url, limit=50000)
+
+    # Keep only the latest decision per signal_event_id
+    # fetch_signal_decisions returns newest-first, so first occurrence wins
+    latest_dec: dict[int, dict] = {}
+    for d in all_decs:
+        sid = d["signal_event_id"]
+        if sid not in latest_dec:
+            latest_dec[sid] = d
+
+    # Filter to only 'new' status
+    new_decs = [d for d in latest_dec.values() if d["decision_status"] == "new"]
+
+    if not new_decs:
+        return []
+
+    # Enrich with signal event data
+    engine = _engine(db_url)
+    from funding_sim_lab.storage.schema import SignalEventRow
+
+    result: list[dict] = []
+    for dec in new_decs:
+        with Session(engine) as session:
+            sig = session.get(SignalEventRow, dec["signal_event_id"])
+            if sig is None:
+                continue
+            sig_dict = _signal_row_to_dict(sig)
+
+        # Apply symbol/pair filters
+        if symbol and sig_dict["canonical_symbol"] != symbol.upper():
+            continue
+        if pair:
+            lo, sh = pair.split(":", 1)
+            if sig_dict["long_exchange"] != lo.lower() or sig_dict["short_exchange"] != sh.lower():
+                continue
+
+        result.append({**dec, "signal": sig_dict})
+
+    # Sort: tier A first, then by depth_adjusted_pnl_bps desc
+    tier_order = {"A": 0, "B": 1}
+    result.sort(
+        key=lambda r: (
+            tier_order.get(r["signal"]["quality_tier"], 99),
+            -(r["signal"]["depth_adjusted_pnl_bps"] or 0),
+        )
+    )
+    return result[:limit]
+
+
+def signal_decision_report(
+    db_url: str,
+    symbol: str | None = None,
+    pair: str | None = None,
+) -> dict:
+    """Aggregate report over signal_decisions joined with signal_events and paper_positions.
+
+    Returns:
+      total_signals, total_decisions, status breakdown,
+      approved_with_positive_paper, rejected_with_positive_paper,
+      by_combo, by_tier
+    """
+    all_sigs = fetch_signal_events(db_url, limit=10000)
+    if symbol:
+        all_sigs = [s for s in all_sigs if s["canonical_symbol"] == symbol.upper()]
+    if pair:
+        lo, sh = pair.split(":", 1)
+        all_sigs = [
+            s for s in all_sigs
+            if s["long_exchange"] == lo.lower() and s["short_exchange"] == sh.lower()
+        ]
+
+    sig_ids = {s["id"] for s in all_sigs}
+    sig_by_id = {s["id"]: s for s in all_sigs}
+
+    all_decs = fetch_signal_decisions(db_url, limit=50000)
+    # Keep only decisions that relate to signals in scope
+    all_decs = [d for d in all_decs if d["signal_event_id"] in sig_ids]
+
+    # Latest decision per signal
+    latest_dec: dict[int, dict] = {}
+    for d in reversed(all_decs):  # reversed so last wins
+        latest_dec[d["signal_event_id"]] = d
+
+    statuses = ["new", "acknowledged", "approved", "rejected", "executed", "expired"]
+    status_counts = {s: 0 for s in statuses}
+    for d in latest_dec.values():
+        status_counts[d["decision_status"]] = status_counts.get(d["decision_status"], 0) + 1
+
+    # Paper positions for PnL alignment
+    all_paper = fetch_paper_positions(db_url, limit=10000)
+    paper_by_id = {p["id"]: p for p in all_paper}
+
+    approved_with_positive_paper = 0
+    rejected_with_positive_paper = 0
+    for sig_id, dec in latest_dec.items():
+        sig = sig_by_id.get(sig_id, {})
+        pid = sig.get("paper_position_id")
+        if pid is None:
+            continue
+        pp = paper_by_id.get(pid)
+        if pp is None:
+            continue
+        pnl = pp.get("realized_net_pnl_bps")
+        if pnl is None:
+            continue
+        positive = float(pnl) > 0
+        if dec["decision_status"] in ("approved", "executed") and positive:
+            approved_with_positive_paper += 1
+        if dec["decision_status"] == "rejected" and positive:
+            rejected_with_positive_paper += 1
+
+    # By tier
+    tier_groups: dict[str, dict] = {}
+    for sig_id, dec in latest_dec.items():
+        sig = sig_by_id.get(sig_id, {})
+        tier = sig.get("quality_tier", "none")
+        if tier not in tier_groups:
+            tier_groups[tier] = {"tier": tier, "total": 0, "approved": 0, "rejected": 0, "new": 0}
+        tier_groups[tier]["total"] += 1
+        st = dec["decision_status"]
+        if st in ("approved", "executed"):
+            tier_groups[tier]["approved"] += 1
+        elif st == "rejected":
+            tier_groups[tier]["rejected"] += 1
+        elif st in ("new", "acknowledged"):
+            tier_groups[tier]["new"] += 1
+
+    # By combo
+    combo_groups: dict[tuple, dict] = {}
+    for sig_id, dec in latest_dec.items():
+        sig = sig_by_id.get(sig_id, {})
+        k = (sig.get("canonical_symbol", "?"), sig.get("long_exchange", "?"), sig.get("short_exchange", "?"))
+        if k not in combo_groups:
+            combo_groups[k] = {"canonical_symbol": k[0], "long_exchange": k[1], "short_exchange": k[2],
+                                "total": 0, "approved": 0, "rejected": 0, "new": 0}
+        combo_groups[k]["total"] += 1
+        st = dec["decision_status"]
+        if st in ("approved", "executed"):
+            combo_groups[k]["approved"] += 1
+        elif st == "rejected":
+            combo_groups[k]["rejected"] += 1
+        elif st in ("new", "acknowledged"):
+            combo_groups[k]["new"] += 1
+
+    by_combo = sorted(combo_groups.values(), key=lambda r: r["approved"], reverse=True)
+
+    return {
+        "total_signals": len(all_sigs),
+        "total_decisions": len(latest_dec),
+        "status_counts": status_counts,
+        "approved_with_positive_paper": approved_with_positive_paper,
+        "rejected_with_positive_paper": rejected_with_positive_paper,
+        "by_tier": sorted(tier_groups.values(), key=lambda r: r["approved"], reverse=True),
+        "by_combo": by_combo,
+    }
+

@@ -542,6 +542,36 @@ def _migrate_signal_events(engine) -> None:
     SignalEventRow.__table__.create(bind=engine, checkfirst=True)
 
 
+class SignalDecisionRow(Base):
+    """Human-approval record linked to a signal_event.
+
+    One signal can accumulate multiple decision rows (history), but only the
+    most-recent row represents the current state.
+
+    Lifecycle: new → acknowledged → approved / rejected → executed / expired
+    """
+
+    __tablename__ = "signal_decisions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+
+    signal_event_id = Column(Integer, index=True, nullable=False)
+
+    # new / acknowledged / approved / rejected / executed / expired
+    decision_status = Column(String, index=True, nullable=False, default="new")
+
+    decision_reason = Column(Text, nullable=True)
+    operator = Column(String, nullable=True)          # human or bot identifier
+
+    created_at = Column(String, index=True, nullable=False)
+    updated_at = Column(String, nullable=False)
+
+
+def _migrate_signal_decisions(engine) -> None:
+    """Create signal_decisions table if not yet present."""
+    SignalDecisionRow.__table__.create(bind=engine, checkfirst=True)
+
+
 def init_db(db_url: str) -> None:
     engine = create_engine(db_url, future=True)
     Base.metadata.create_all(engine)
@@ -549,3 +579,4 @@ def init_db(db_url: str) -> None:
     _migrate_opportunity_table(engine)
     _migrate_paper_tables(engine)
     _migrate_signal_events(engine)
+    _migrate_signal_decisions(engine)
