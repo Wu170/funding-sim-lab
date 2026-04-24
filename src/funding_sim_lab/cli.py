@@ -1190,5 +1190,99 @@ def paper_report_cmd(
     typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
 
 
+# ---------------------------------------------------------------------------
+# Shadow runner commands
+# ---------------------------------------------------------------------------
+
+
+@app.command("run-shadow-loop")
+def run_shadow_loop_cmd(
+    symbols: list[str] = typer.Option(
+        ["WIFUSDT", "DOTUSDT"],
+        "--symbols",
+        help="Symbols to monitor and trade (default: WIFUSDT, DOTUSDT)",
+    ),
+    pairs: list[str] = typer.Option(
+        ["bybit:bitunix", "binance:bitunix", "okx:bitunix"],
+        "--pairs",
+        help="Exchange pairs as long:short",
+    ),
+    tiers: list[str] = typer.Option(
+        ["A", "B"],
+        "--tiers",
+        help="Allowed quality tiers",
+    ),
+    notional: float = typer.Option(5000.0, "--notional"),
+    levels: int = typer.Option(15, "--levels"),
+    poll_seconds: float = typer.Option(30.0, "--poll-seconds"),
+    iterations: int = typer.Option(100, "--iterations"),
+    max_open_positions: Optional[int] = typer.Option(None, "--max-open-positions"),
+    min_pnl_bps: Optional[float] = typer.Option(
+        None, "--min-depth-adjusted-pnl-bps",
+        help="Minimum depth-adjusted pnl (bps) to open a position",
+    ),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Continuous shadow execution loop: monitor → open → step, repeated N times."""
+    from funding_sim_lab.shadow.runner import run_shadow_loop
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    pair_list = [tuple(p.split(":", 1)) for p in pairs]
+    sym_list = [s.upper() for s in symbols]
+
+    def _print_iter(summary: dict) -> None:
+        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+    run_shadow_loop(
+        db_url=_db_url,
+        symbols=sym_list,
+        pairs=pair_list,
+        allowed_tiers=tiers,
+        notional=notional,
+        levels=levels,
+        poll_seconds=poll_seconds,
+        iterations=iterations,
+        max_open_positions=max_open_positions,
+        min_depth_adjusted_pnl_bps=min_pnl_bps,
+        on_iteration=_print_iter,
+    )
+
+
+@app.command("shadow-status")
+def shadow_status_cmd(
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Show current shadow execution status: open / imminent / recently closed / PnL."""
+    from funding_sim_lab.shadow.runner import shadow_status
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(json.dumps(shadow_status(_db_url), ensure_ascii=False, indent=2))
+
+
+@app.command("shadow-report")
+def shadow_report_cmd(
+    symbol: Optional[str] = typer.Option(None, "--symbol"),
+    pair: Optional[str] = typer.Option(None, "--pair", help="long:short"),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Full shadow execution report with per-combo recommendations."""
+    from funding_sim_lab.shadow.runner import shadow_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    typer.echo(json.dumps(shadow_report(_db_url, symbol=symbol, pair=pair), ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()

@@ -298,6 +298,8 @@ def open_from_opportunity_snapshots(
     planned_holding_cycles: int = 1,
     run_id: str | None = None,
     limit_per_combo: int = 1,
+    max_open_positions: int | None = None,
+    min_depth_adjusted_pnl_bps: float | None = None,
 ) -> dict:
     """Read the latest opportunity snapshots and open paper positions where eligible.
 
@@ -305,7 +307,13 @@ def open_from_opportunity_snapshots(
       - Fetches up to ``limit_per_combo`` recent snapshots.
       - Opens a position for the most recent qualifying row.
 
-    Returns ``{opened, skipped_tier, skipped_infeasible, position_ids}``.
+    Risk controls (first version):
+      - ``max_open_positions``: global cap on concurrent open positions.
+      - ``min_depth_adjusted_pnl_bps``: minimum depth-adjusted PnL threshold.
+      - Cooldown: if the combo already has an open position, skip it.
+
+    Returns ``{opened, skipped_tier, skipped_infeasible, skipped_cooldown,
+               skipped_max_positions, skipped_min_pnl, position_ids}``.
     """
     init_db(db_url)
     if run_id is None:
@@ -315,6 +323,17 @@ def open_from_opportunity_snapshots(
     opened: list[int] = []
     skipped_tier = 0
     skipped_infeasible = 0
+    skipped_cooldown = 0
+    skipped_max_positions = 0
+    skipped_min_pnl = 0
+
+    # Build a set of combos that already have an open position (cooldown)
+    existing_open = fetch_open_paper_positions(db_url)
+    open_combos: set[tuple[str, str, str]] = {
+        (p["canonical_symbol"], p["long_exchange"], p["short_exchange"])
+        for p in existing_open
+    }
+    current_open_count = len(existing_open)
 
     # Collect candidate snapshots
     snap_rows = fetch_opportunity_snapshots(db_url, limit=500)
@@ -351,6 +370,23 @@ def open_from_opportunity_snapshots(
             skipped_tier += 1
             continue
 
+        # Cooldown: skip if combo already has open position
+        if key in open_combos:
+            skipped_cooldown += 1
+            continue
+
+        # min_depth_adjusted_pnl_bps filter
+        if min_depth_adjusted_pnl_bps is not None:
+            pnl = snap.get("depth_adjusted_pnl_bps")
+            if pnl is None or float(pnl) < min_depth_adjusted_pnl_bps:
+                skipped_min_pnl += 1
+                continue
+
+        # max_open_positions global cap
+        if max_open_positions is not None and current_open_count >= max_open_positions:
+            skipped_max_positions += 1
+            continue
+
         pos = open_paper_position(
             db_url=db_url,
             opportunity_row=snap,
@@ -361,12 +397,17 @@ def open_from_opportunity_snapshots(
         )
         if pos is not None:
             opened.append(pos["id"])
+            open_combos.add(key)
+            current_open_count += 1
 
     return {
         "run_id": run_id,
         "opened": len(opened),
         "skipped_tier": skipped_tier,
         "skipped_infeasible": skipped_infeasible,
+        "skipped_cooldown": skipped_cooldown,
+        "skipped_max_positions": skipped_max_positions,
+        "skipped_min_pnl": skipped_min_pnl,
         "position_ids": opened,
     }
 
