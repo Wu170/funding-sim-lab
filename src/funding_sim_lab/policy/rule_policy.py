@@ -53,15 +53,17 @@ class RuleBasedPolicy(BasePolicy):
         results: list[CandidateDecision] = []
         seen_combos: set[tuple[str, str, str]] = set()
 
-        # Sort by score descending; break ties by snapshot id (stability)
-        sorted_opps = sorted(
-            opportunities,
-            key=lambda r: (
-                float(r.get("depth_adjusted_pnl_bps") or 0),
-                -(r.get("id") or 0),
-            ),
-            reverse=True,
-        )
+        # Phase 7a: prefer opportunity_score when present, else fall back to
+        # depth_adjusted_pnl_bps (legacy ordering).
+        def _sort_key(r: dict) -> tuple:
+            opp_score = r.get("opportunity_score")
+            if opp_score is not None:
+                primary = float(opp_score)
+            else:
+                primary = float(r.get("depth_adjusted_pnl_bps") or 0)
+            return (primary, float(r.get("depth_adjusted_pnl_bps") or 0), -(r.get("id") or 0))
+
+        sorted_opps = sorted(opportunities, key=_sort_key, reverse=True)
 
         for opp in sorted_opps:
             if len(results) >= self.top_k:
@@ -87,6 +89,9 @@ class RuleBasedPolicy(BasePolicy):
                 continue
             seen_combos.add(combo)
 
+            opp_score = opp.get("opportunity_score")
+            pool_score = opp.get("pool_score")
+
             reason = {
                 "policy": self.policy_name,
                 "version": self.policy_version,
@@ -101,9 +106,23 @@ class RuleBasedPolicy(BasePolicy):
                     "min_depth_adjusted_pnl_bps": self.min_depth_adjusted_pnl_bps,
                     "require_depth_feasible": self.require_depth_feasible,
                 },
+                # Phase 7a annotations
+                "pool_score": pool_score,
+                "opportunity_score": opp_score,
+                "pool_pass": opp.get("pool_pass"),
+                "opportunity_pass": opp.get("opportunity_pass"),
+                "pool_filter_reasons": opp.get("pool_filter_reasons")
+                or _safe_load_json(opp.get("pool_filter_reasons_json")),
+                "opportunity_filter_reasons": opp.get("opportunity_filter_reasons")
+                or _safe_load_json(opp.get("opportunity_filter_reasons_json")),
+                "missing_flags": opp.get("missing_flags")
+                or _safe_load_json(opp.get("missing_flags_json")),
             }
 
             holding_cycles = 1 if tier == "A" else 2
+
+            # When opportunity_score available, use it as the headline score.
+            score_value = float(opp_score) if opp_score is not None else pnl
 
             results.append(
                 CandidateDecision(
@@ -111,7 +130,7 @@ class RuleBasedPolicy(BasePolicy):
                     canonical_symbol=symbol,
                     long_exchange=long_ex,
                     short_exchange=short_ex,
-                    score=pnl,
+                    score=score_value,
                     quality_tier=tier,
                     recommended_holding_cycles=holding_cycles,
                     recommended_notional=self.recommended_notional,
@@ -125,3 +144,14 @@ class RuleBasedPolicy(BasePolicy):
             )
 
         return results
+
+
+def _safe_load_json(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, (list, dict)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return None

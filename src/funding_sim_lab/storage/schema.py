@@ -423,6 +423,17 @@ class OpportunitySnapshotRow(Base):
     # Quality classification
     quality_tier = Column(String, nullable=False, default="none")  # A / B / C / none
 
+    # Phase 7a — PoolScore + OpportunityScore (nullable for back-compat)
+    pool_score = Column(Float, nullable=True)
+    opportunity_score = Column(Float, nullable=True)
+    pool_pass = Column(Boolean, nullable=True)
+    opportunity_pass = Column(Boolean, nullable=True)
+    pool_filter_reasons_json = Column(Text, nullable=True)
+    opportunity_filter_reasons_json = Column(Text, nullable=True)
+    pool_score_components_json = Column(Text, nullable=True)
+    opportunity_score_components_json = Column(Text, nullable=True)
+    missing_flags_json = Column(Text, nullable=True)
+
     # Full depth_evaluation dict for reprocessing
     raw_context_json = Column(Text, nullable=False, default="{}")
 
@@ -433,6 +444,28 @@ def _migrate_opportunity_table(engine) -> None:
     ``create_all`` with ``checkfirst=True`` is used so repeated calls are safe.
     """
     OpportunitySnapshotRow.__table__.create(bind=engine, checkfirst=True)
+
+    # Phase 7a — additive migration for older databases.
+    from sqlalchemy import text
+
+    new_cols = [
+        "ALTER TABLE opportunity_snapshots ADD COLUMN pool_score REAL",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN opportunity_score REAL",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN pool_pass INTEGER",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN opportunity_pass INTEGER",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN pool_filter_reasons_json TEXT",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN opportunity_filter_reasons_json TEXT",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN pool_score_components_json TEXT",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN opportunity_score_components_json TEXT",
+        "ALTER TABLE opportunity_snapshots ADD COLUMN missing_flags_json TEXT",
+    ]
+    with engine.connect() as conn:
+        for sql in new_cols:
+            try:
+                conn.execute(text(sql))
+                conn.commit()
+            except Exception:
+                pass  # column already exists
 
 
 class PaperPositionRow(Base):

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from funding_sim_lab.costs.depth import evaluate_pair_depth
 from funding_sim_lab.ingestion.levels import resolve_supported_levels
 from funding_sim_lab.ingestion.registry import get_connector
+from funding_sim_lab.pool.scoring import compute_opportunity_score, compute_pool_score
 from funding_sim_lab.storage.repository import (
     by_symbol_pair_tail_stats,
     fetch_stored_orderbook_snap,
@@ -218,6 +219,30 @@ def run_monitor_iteration(
                 "quality_tier": tier,
                 "raw_context_json": json.dumps(depth_eval, ensure_ascii=False),
             }
+
+            # --- Phase 7a: Pool + Opportunity scoring ---
+            pool_result = compute_pool_score(opp_row)
+            opp_result = compute_opportunity_score(opp_row)
+            opp_row["pool_score"] = pool_result["pool_score"]
+            opp_row["opportunity_score"] = opp_result["opportunity_score"]
+            opp_row["pool_pass"] = pool_result["pool_pass"]
+            opp_row["opportunity_pass"] = opp_result["opportunity_pass"]
+            opp_row["pool_filter_reasons_json"] = json.dumps(
+                pool_result["pool_filter_reasons"], ensure_ascii=False
+            )
+            opp_row["opportunity_filter_reasons_json"] = json.dumps(
+                opp_result["opportunity_filter_reasons"], ensure_ascii=False
+            )
+            opp_row["pool_score_components_json"] = json.dumps(
+                pool_result["pool_score_components"], ensure_ascii=False
+            )
+            opp_row["opportunity_score_components_json"] = json.dumps(
+                opp_result["opportunity_score_components"], ensure_ascii=False
+            )
+            opp_row["missing_flags_json"] = json.dumps(
+                pool_result["missing_flags"], ensure_ascii=False
+            )
+
             opp_rows.append(opp_row)
 
             results.append({
@@ -228,6 +253,11 @@ def run_monitor_iteration(
                 "depth_adjusted_pnl_bps": pnl,
                 "quality_tier": tier,
                 "infeasibility_reason": depth_eval.get("infeasibility_reason"),
+                "pool_score": pool_result["pool_score"],
+                "opportunity_score": opp_result["opportunity_score"],
+                "pool_pass": pool_result["pool_pass"],
+                "opportunity_pass": opp_result["opportunity_pass"],
+                "missing_flags": pool_result["missing_flags"],
             })
 
             # Persist live orderbook snaps
@@ -251,14 +281,34 @@ def run_monitor_iteration(
     )
 
     top = results[0] if results else None
+
+    # --- Phase 7a summary ---
+    feas_count = sum(1 for r in results if r["depth_feasible"])
+    pool_scores = [r["pool_score"] for r in results if r.get("pool_score") is not None]
+    opp_scores = [r["opportunity_score"] for r in results if r.get("opportunity_score") is not None]
+    avg_pool = round(sum(pool_scores) / len(pool_scores), 4) if pool_scores else None
+    avg_opp = round(sum(opp_scores) / len(opp_scores), 4) if opp_scores else None
+    pool_pass_count = sum(1 for r in results if r.get("pool_pass"))
+    opp_pass_count = sum(1 for r in results if r.get("opportunity_pass"))
+    missing_counts: dict[str, int] = {}
+    for r in results:
+        for k, v in (r.get("missing_flags") or {}).items():
+            if v:
+                missing_counts[k] = missing_counts.get(k, 0) + 1
+
     return {
         "run_id": run_id,
         "ts": ts_now,
         "combos_evaluated": len(results),
-        "combos_feasible": sum(1 for r in results if r["depth_feasible"]),
+        "combos_feasible": feas_count,
         "tier_a": sum(1 for r in results if r["quality_tier"] == "A"),
         "tier_b": sum(1 for r in results if r["quality_tier"] == "B"),
         "tier_c": sum(1 for r in results if r["quality_tier"] == "C"),
+        "avg_pool_score": avg_pool,
+        "avg_opportunity_score": avg_opp,
+        "pool_pass_count": pool_pass_count,
+        "opportunity_pass_count": opp_pass_count,
+        "missing_flag_counts": missing_counts,
         "top_opportunity": top,
         "results": results,
         "errors": errors,

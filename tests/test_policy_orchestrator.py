@@ -460,3 +460,106 @@ def test_cli_decision_vs_paper_report(temp_db_url):
     data = json.loads(result.output)
     assert "realization_rate" in data
     assert "policy_performance" in data
+
+
+# ---------------------------------------------------------------------------
+# Phase 7a — opportunity_score-aware ranking
+# ---------------------------------------------------------------------------
+
+
+def _opp_with_scores(symbol, opp_score=None, pnl=200.0, tier="A"):
+    row = _opp(symbol=symbol, tier=tier, feasible=True, pnl=pnl)
+    if opp_score is not None:
+        row["opportunity_score"] = opp_score
+    row["pool_score"] = 75.0
+    row["pool_pass"] = True
+    row["opportunity_pass"] = True
+    return row
+
+
+def test_rule_policy_sorts_by_opportunity_score_when_present():
+    """Phase 7a: when opportunity_score is available, ranking uses it first."""
+    policy = RuleBasedPolicy()
+    opps = [
+        # Higher pnl but lower opportunity_score
+        _opp_with_scores("HIGHPNL", opp_score=40.0, pnl=300.0),
+        # Lower pnl but higher opportunity_score
+        _opp_with_scores("HIGHOPP", opp_score=95.0, pnl=80.0),
+    ]
+    decisions = policy.decide(opps)
+    assert decisions[0].canonical_symbol == "HIGHOPP"
+    assert decisions[1].canonical_symbol == "HIGHPNL"
+    # Headline score should equal opportunity_score when present.
+    assert decisions[0].score == 95.0
+
+
+def test_rule_policy_falls_back_to_pnl_without_opportunity_score():
+    """Phase 7a: legacy rows without opportunity_score still sort by pnl."""
+    policy = RuleBasedPolicy()
+    opps = [
+        _opp("LOW", pnl=80.0),
+        _opp("HIGH", pnl=300.0),
+    ]
+    decisions = policy.decide(opps)
+    assert decisions[0].canonical_symbol == "HIGH"
+    assert decisions[0].score == 300.0
+
+
+def test_rule_policy_decision_reason_includes_phase7a_fields():
+    policy = RuleBasedPolicy()
+    opp = _opp_with_scores("BTCUSDT", opp_score=88.0, pnl=120.0)
+    opp["pool_filter_reasons"] = []
+    opp["opportunity_filter_reasons"] = []
+    opp["missing_flags"] = {"volume_24h_long_missing": False}
+    dec = policy.decide([opp])[0]
+    reason = json.loads(dec.decision_reason_json)
+    assert reason["pool_score"] == 75.0
+    assert reason["opportunity_score"] == 88.0
+    assert reason["pool_pass"] is True
+    assert reason["opportunity_pass"] is True
+    assert "missing_flags" in reason
+
+
+def test_model_policy_metadata_phase7a():
+    policy = ModelPolicy()
+    opps = [_opp_with_scores("BTCUSDT", opp_score=88.0, pnl=120.0)]
+    dec = policy.decide(opps)[0]
+    reason = json.loads(dec.decision_reason_json)
+    assert reason["model_loaded"] is False
+    assert reason["fallback_to_rule_policy"] is True
+    assert reason["pool_score_available"] is True
+    assert reason["opportunity_score_available"] is True
+
+
+def test_opportunity_snapshots_round_trip_with_phase7a_columns(temp_db_url):
+    """Writing opp rows with new score columns must not break legacy fields."""
+    from funding_sim_lab.storage.repository import (
+        fetch_opportunity_snapshots,
+        insert_opportunity_snapshots,
+    )
+
+    row = _opp("BTCUSDT", pnl=120.0, tier="A")
+    row.update({
+        "pool_score": 70.5,
+        "opportunity_score": 88.0,
+        "pool_pass": True,
+        "opportunity_pass": True,
+        "pool_filter_reasons_json": "[]",
+        "opportunity_filter_reasons_json": "[]",
+        "pool_score_components_json": "{}",
+        "opportunity_score_components_json": "{}",
+        "missing_flags_json": "{}",
+    })
+    insert_opportunity_snapshots(temp_db_url, [row])
+    fetched = fetch_opportunity_snapshots(temp_db_url)
+    assert fetched
+    f = fetched[0]
+    # Legacy fields preserved.
+    assert f["canonical_symbol"] == "BTCUSDT"
+    assert f["depth_adjusted_pnl_bps"] == 120.0
+    assert f["quality_tier"] == "A"
+    # New fields surfaced.
+    assert f["pool_score"] == 70.5
+    assert f["opportunity_score"] == 88.0
+    assert f["pool_pass"] is True
+    assert f["opportunity_pass"] is True

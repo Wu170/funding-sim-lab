@@ -1410,6 +1410,25 @@ def _opp_row_to_dict(r: OpportunitySnapshotRow) -> dict:
         "short_depth_top5_notional": r.short_depth_top5_notional,
         "infeasibility_reason": r.infeasibility_reason,
         "quality_tier": r.quality_tier,
+        "pool_score": getattr(r, "pool_score", None),
+        "opportunity_score": getattr(r, "opportunity_score", None),
+        "pool_pass": (
+            bool(r.pool_pass) if getattr(r, "pool_pass", None) is not None else None
+        ),
+        "opportunity_pass": (
+            bool(r.opportunity_pass)
+            if getattr(r, "opportunity_pass", None) is not None
+            else None
+        ),
+        "pool_filter_reasons_json": getattr(r, "pool_filter_reasons_json", None),
+        "opportunity_filter_reasons_json": getattr(
+            r, "opportunity_filter_reasons_json", None
+        ),
+        "pool_score_components_json": getattr(r, "pool_score_components_json", None),
+        "opportunity_score_components_json": getattr(
+            r, "opportunity_score_components_json", None
+        ),
+        "missing_flags_json": getattr(r, "missing_flags_json", None),
         "raw_context_json": r.raw_context_json,
     }
 
