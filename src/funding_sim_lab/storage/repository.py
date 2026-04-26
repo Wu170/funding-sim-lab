@@ -1364,6 +1364,7 @@ def fetch_opportunity_snapshots(
     short_exchange: str | None = None,
     pair: str | None = None,         # "bybit:bitunix" shorthand
     only_feasible: bool = False,
+    run_id: str | None = None,
     limit: int = 100,
 ) -> list[dict]:
     """Return recent opportunity snapshot rows, newest-first."""
@@ -1385,9 +1386,24 @@ def fetch_opportunity_snapshots(
                 stmt = stmt.where(OpportunitySnapshotRow.short_exchange == short_exchange.lower())
         if only_feasible:
             stmt = stmt.where(OpportunitySnapshotRow.depth_feasible.is_(True))
+        if run_id:
+            stmt = stmt.where(OpportunitySnapshotRow.run_id == run_id)
         stmt = stmt.limit(limit)
         rows = session.execute(stmt).scalars().all()
     return [_opp_row_to_dict(r) for r in rows]
+
+
+def latest_opportunity_run_id(db_url: str) -> str | None:
+    """Return the ``run_id`` of the most recent opportunity_snapshots row."""
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(OpportunitySnapshotRow.run_id)
+            .order_by(OpportunitySnapshotRow.ts.desc(), OpportunitySnapshotRow.id.desc())
+            .limit(1)
+        )
+        row = session.execute(stmt).first()
+    return row[0] if row else None
 
 
 def _opp_row_to_dict(r: OpportunitySnapshotRow) -> dict:
@@ -1779,6 +1795,33 @@ def insert_signal_event(db_url: str, row: dict) -> int:
         session.commit()
         session.refresh(obj)
         return int(obj.id)
+
+
+def signal_event_exists(
+    db_url: str,
+    source_run_id: str,
+    canonical_symbol: str,
+    long_exchange: str,
+    short_exchange: str,
+    signal_type: str,
+) -> bool:
+    """Return True if a matching (source_run_id, symbol, pair, type) signal exists.
+
+    Used for idempotent generation in :func:`generate_signal_events_from_snapshots`.
+    """
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(SignalEventRow.id)
+            .where(SignalEventRow.source_run_id == source_run_id)
+            .where(SignalEventRow.canonical_symbol == canonical_symbol)
+            .where(SignalEventRow.long_exchange == long_exchange)
+            .where(SignalEventRow.short_exchange == short_exchange)
+            .where(SignalEventRow.signal_type == signal_type)
+            .limit(1)
+        )
+        row = session.execute(stmt).first()
+    return row is not None
 
 
 def fetch_signal_events(

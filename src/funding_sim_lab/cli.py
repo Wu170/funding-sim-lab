@@ -1369,6 +1369,40 @@ def run_signal_bridge_cmd(
     typer.echo(json.dumps(summaries, ensure_ascii=False, indent=2))
 
 
+@app.command("generate-signal-events")
+def generate_signal_events_cmd(
+    run_id: Optional[str] = typer.Option(None, "--run-id", help="Source run_id of opportunity_snapshots."),
+    latest_run: bool = typer.Option(True, "--latest-run/--no-latest-run", help="Use latest opportunity_snapshots run when --run-id is absent."),
+    min_opportunity_score: float = typer.Option(50.0, "--min-opportunity-score", help="Threshold for high_score_observe signals."),
+    include_high_score_observe: bool = typer.Option(
+        True,
+        "--include-high-score-observe/--no-include-high-score-observe",
+        help="Whether to also emit high_score_observe signals (pool_pass, opportunity_pass=false).",
+    ),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Generate observe-only signal_events from opportunity_snapshots.
+
+    Phase 7f: read-only relative to the trading path — never opens a paper
+    position, never auto-submits, never places real orders.
+    """
+    from funding_sim_lab.monitor.shortlist import generate_signal_events_from_snapshots
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    summary = generate_signal_events_from_snapshots(
+        _db_url,
+        run_id=run_id,
+        latest_run=latest_run,
+        min_opportunity_score=min_opportunity_score,
+        include_high_score_observe=include_high_score_observe,
+    )
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
 @app.command("show-signal-events")
 def show_signal_events_cmd(
     signal_type: Optional[str] = typer.Option(None, "--signal-type"),
