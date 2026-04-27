@@ -1406,6 +1406,72 @@ def latest_opportunity_run_id(db_url: str) -> str | None:
     return row[0] if row else None
 
 
+def fetch_recent_opportunity_snapshot_runs(db_url: str, limit: int = 20) -> list[dict]:
+    """Return recent ``opportunity_snapshots`` runs newest-first.
+
+    Each entry is ``{"run_id": str, "max_ts": str, "row_count": int}``.
+    """
+    from sqlalchemy import func
+
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(
+                OpportunitySnapshotRow.run_id,
+                func.max(OpportunitySnapshotRow.ts).label("max_ts"),
+                func.count(OpportunitySnapshotRow.id).label("row_count"),
+            )
+            .group_by(OpportunitySnapshotRow.run_id)
+            .order_by(func.max(OpportunitySnapshotRow.ts).desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).all()
+    return [
+        {"run_id": r[0], "max_ts": r[1], "row_count": int(r[2])}
+        for r in rows
+    ]
+
+
+def fetch_opportunity_snapshots_by_run_ids(
+    db_url: str,
+    run_ids: list[str],
+    limit: int = 50000,
+) -> list[dict]:
+    """Return all opportunity_snapshots rows whose ``run_id`` is in ``run_ids``."""
+    if not run_ids:
+        return []
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(OpportunitySnapshotRow)
+            .where(OpportunitySnapshotRow.run_id.in_(list(run_ids)))
+            .order_by(OpportunitySnapshotRow.ts.desc(), OpportunitySnapshotRow.id.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).scalars().all()
+    return [_opp_row_to_dict(r) for r in rows]
+
+
+def fetch_signal_events_by_run_ids(
+    db_url: str,
+    run_ids: list[str],
+    limit: int = 50000,
+) -> list[dict]:
+    """Return all signal_events rows whose ``source_run_id`` is in ``run_ids``."""
+    if not run_ids:
+        return []
+    engine = _engine(db_url)
+    with Session(engine) as session:
+        stmt = (
+            select(SignalEventRow)
+            .where(SignalEventRow.source_run_id.in_(list(run_ids)))
+            .order_by(SignalEventRow.ts.desc(), SignalEventRow.id.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).scalars().all()
+    return [_signal_row_to_dict(r) for r in rows]
+
+
 def _opp_row_to_dict(r: OpportunitySnapshotRow) -> dict:
     return {
         "id": r.id,

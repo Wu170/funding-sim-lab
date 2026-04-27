@@ -1403,6 +1403,38 @@ def generate_signal_events_cmd(
     typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
+@app.command("observation-report")
+def observation_report_cmd(
+    latest_runs: int = typer.Option(20, "--latest-runs", help="Number of recent runs to aggregate."),
+    min_pool_score: float = typer.Option(0.0, "--min-pool-score"),
+    min_opportunity_score: float = typer.Option(0.0, "--min-opportunity-score"),
+    output_json: Optional[str] = typer.Option(None, "--output-json", help="Write report JSON to PATH (in addition to stdout)."),
+    db_url: Optional[str] = typer.Option(None, "--db-url"),
+) -> None:
+    """Generate a read-only observation + calibration report (Phase 7g)."""
+    from pathlib import Path as _Path
+
+    from funding_sim_lab.monitor.observation_report import generate_observation_report
+    from funding_sim_lab.storage.schema import init_db
+
+    settings = load_settings()
+    _db_url = db_url or settings.app.db_url
+    init_db(_db_url)
+
+    report = generate_observation_report(
+        _db_url,
+        latest_runs=latest_runs,
+        min_pool_score=min_pool_score,
+        min_opportunity_score=min_opportunity_score,
+    )
+    payload = json.dumps(report, ensure_ascii=False, indent=2)
+    if output_json:
+        out_path = _Path(output_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+    typer.echo(payload)
+
+
 @app.command("show-signal-events")
 def show_signal_events_cmd(
     signal_type: Optional[str] = typer.Option(None, "--signal-type"),
