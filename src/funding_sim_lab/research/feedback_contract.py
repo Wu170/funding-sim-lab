@@ -42,10 +42,14 @@ def _check(ok: bool, code: str) -> None:
 
 
 def _json_hash(payload: Mapping[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(
-        payload, ensure_ascii=False, sort_keys=True,
-        allow_nan=False, separators=(",", ":"),
-    ).encode("utf-8")).hexdigest()
+    try:
+        encoded = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True,
+            allow_nan=False, separators=(",", ":"),
+        ).encode("utf-8")
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+        raise InvalidResearchEvidence("MALFORMED_JSON_EVIDENCE") from exc
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _finite(value: Any, low: float, high: float) -> bool:
@@ -96,7 +100,8 @@ def validate_candidate_evidence(payload: Mapping[str, Any], *, now_ms: int) -> d
            and all(_filled(identity[s + "_native_contract_id"])
                    for s in ("short", "long")), "IDENTITY_NOT_VERIFIED")
     venues = {side: identity[side + "_exchange"] for side in ("short", "long")}
-    _check(all(venue in _VENUES for venue in venues.values())
+    _check(all(isinstance(venue, str) and venue in _VENUES
+               for venue in venues.values())
            and venues["short"] != venues["long"], "INVALID_DIRECTION")
     _check(_filled(provenance["refresh_batch_id"])
            and provenance["source_capture_verified"] is True
@@ -138,6 +143,27 @@ def validate_candidate_evidence(payload: Mapping[str, Any], *, now_ms: int) -> d
                and _filled(event["rate_source_field"])
                and event["schedule_independently_verified"] is False,
                "UNVERIFIED_EVENT_" + side)
+    # Bind derived identity to all actual sources, direction and units.
+    # A resealed JSON envelope with altered native IDs is still invalid.
+    seed = {
+        "symbol": identity["canonical_symbol"],
+        "short_exchange": venues["short"],
+        "long_exchange": venues["long"],
+        "batch": provenance["refresh_batch_id"],
+    }
+    fingerprint = _json_hash({
+        **seed,
+        "native": {
+            "short": identity["short_native_contract_id"],
+            "long": identity["long_native_contract_id"],
+        },
+        "settlements": events,
+        "quantity_units": quantities,
+        "notional_usdt": position["notional_per_leg_usdt"],
+    })
+    _check(identity["candidate_id"] == "research:" + _json_hash(seed)[:24]
+           and identity["fingerprint"] == fingerprint,
+           "RESEALED_IDENTITY_FINGERPRINT_MISMATCH")
     # Return a deep-copy projection, not an alias to mutable input.
     return json.loads(json.dumps(payload, ensure_ascii=False, allow_nan=False))
 
