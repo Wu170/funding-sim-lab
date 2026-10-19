@@ -17,13 +17,13 @@ T = 1_800_000_000_000
 def seal(data):
     return {**data, "evidence_sha256": hashlib.sha256(json.dumps(
         data, ensure_ascii=False, sort_keys=True, allow_nan=False,
-        separators=(",", ":")).encode().hexdigest()}
+        separators=(",", ":")).encode()).hexdigest()}
 
 
 def _hash(obj):
     return hashlib.sha256(json.dumps(
         obj, ensure_ascii=False, sort_keys=True, allow_nan=False,
-        separators=(",", ":")).encode().hexdigest()
+        separators=(",", ":")).encode()).hexdigest()
 
 
 def fixture():
